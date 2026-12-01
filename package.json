@@ -142,7 +142,7 @@
     "@tanstack/react-query": "^5.90.2",
     "@toruslabs/config": "^3.1.0",
     "@toruslabs/eslint-config-typescript": "4.1.4",
-    "@toruslabs/torus-scripts": "^7.1.6",
+    "@toruslabs/torus-scripts": "^9.0.3",
     "@types/lodash.clonedeep": "^4.5.9",
     "@types/lodash.merge": "^4.6.9",
     "@types/lodash.unionby": "^4.8.9",
