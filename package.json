@@ -42,6 +42,7 @@
     "build": "vp pack",
     "lint": "vp lint",
     "check": "vp check",
+    "harden:check": "harden check -p npm -l moderate",
     "typecheck": "tsc --noEmit",
     "test": "vp test run",
     "changeset": "changeset",
@@ -85,7 +86,7 @@
     "@web3auth/auth": "^12.0.0",
     "@web3auth/ethereum-provider": "^9.7.0",
     "@web3auth/no-modal": "^11.4.3",
-    "@web3auth/ws-embed": "^6.1.0",
+    "@web3auth/ws-embed": "^7.0.0",
     "buffer": "^6.0.3",
     "crypto-browserify": "^3.12.1",
     "deepmerge": "^4.3.1",
@@ -103,14 +104,14 @@
   },
   "peerDependencies": {
     "@solana/react-hooks": "^1.4.1",
-    "@tanstack/react-query": ">=5.108.2",
-    "@wagmi/core": ">=3.6.9",
+    "@tanstack/react-query": ">=5.108.4",
+    "@wagmi/core": ">=3.6.10",
     "react": ">=18.3.1",
     "react-native": "*",
     "react-native-quick-crypto": ">=0.7.17",
-    "viem": ">=2.58.4",
+    "viem": ">=2.58.8",
     "vue": ">=3.5.46",
-    "wagmi": ">=3.7.11"
+    "wagmi": ">=3.7.12"
   },
   "peerDependenciesMeta": {
     "@solana/react-hooks": {
@@ -136,30 +137,29 @@
     }
   },
   "devDependencies": {
-    "@babel/runtime": "^7.29.15",
-    "@changesets/cli": "^3.0.3",
+    "@changesets/cli": "^3.1.0",
     "@lavamoat/harden": "^0.9.0",
     "@solana/react-hooks": "^1.4.1",
-    "@tanstack/react-query": "^5.108.2",
+    "@tanstack/react-query": "^5.108.4",
     "@toruslabs/config": "^5.0.0",
     "@toruslabs/oxlint-config-react": "^1.0.0",
-    "@toruslabs/torus-scripts": "9.0.1",
+    "@toruslabs/torus-scripts": "^9.0.2",
     "@types/lodash.clonedeep": "^4.5.9",
     "@types/lodash.merge": "^4.6.9",
     "@types/lodash.unionby": "^4.8.9",
-    "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
     "@types/react-test-renderer": "^19.3.1",
     "@types/urijs": "^1.19.26",
-    "@wagmi/core": "^3.6.9",
+    "@wagmi/core": "^3.6.10",
     "react": "^19.3.1",
     "react-native": "^0.88.1",
     "react-test-renderer": "^19.3.1",
     "typescript": "^7.0.2",
-    "viem": "^2.58.4",
-    "vite-plus": "1.7.0",
+    "viem": "^2.58.8",
+    "vite-plus": "1.8.0",
     "vue": "^3.5.46",
-    "wagmi": "^3.7.11"
+    "wagmi": "^3.7.12"
   },
   "typesVersions": {
     "*": {
@@ -183,8 +183,8 @@
     }
   },
   "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8000",
-    "vitest": "5.1.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+    "vitest": "5.1.1"
   },
   "allowScripts": {
     "fsevents@2.3.3": false,

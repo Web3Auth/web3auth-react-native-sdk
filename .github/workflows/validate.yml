@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Check dependency hardening
-        run: npm exec --no -- harden check --package-manager npm
+        run: npm run harden:check
       - name: Check source
         run: npm run check
       - name: Build packages
