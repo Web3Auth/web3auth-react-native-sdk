@@ -1,9 +1,9 @@
 // IMP START - Quick Start
-import * as WebBrowser from "@toruslabs/react-native-web-browser";
 import Web3Auth, { type AccountAbstractionConfig, AUTH_CONNECTION, type Connection, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
+import * as SecureStore from "expo-secure-store";
+import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import EncryptedStorage from "react-native-encrypted-storage";
 import { MMKVLoader, useMMKVStorage } from "react-native-mmkv-storage";
 import { createPublicClient, createWalletClient, custom, formatEther } from "viem";
 // IMP END - Quick Start
@@ -46,7 +46,7 @@ export default function App() {
 
   useEffect(() => {
     const init = async () => {
-      const web3auth = new Web3Auth(WebBrowser, EncryptedStorage, {
+      const web3auth = new Web3Auth(WebBrowser, SecureStore, {
         clientId,
         // IMP START - Whitelist bundle ID
         redirectUrl,

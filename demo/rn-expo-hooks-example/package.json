@@ -9,31 +9,34 @@
     "web": "expo start --web"
   },
   "dependencies": {
-    "@react-native-async-storage/async-storage": "^1.24.0",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "@tanstack/react-query": "^5.108.4",
     "@web3auth/react-native-sdk": "file:../../web3auth-react-native-sdk-10.0.0.tgz",
-    "expo": "~54.0.33",
-    "expo-constants": "^17.0.8",
-    "expo-linking": "^7.0.4",
-    "expo-secure-store": "^14.0.1",
-    "expo-status-bar": "~3.0.9",
-    "expo-web-browser": "^14.0.2",
-    "react": "19.1.0",
-    "react-native": "0.81.5",
-    "react-native-quick-crypto": "^0.7.17",
+    "expo": "~58.1.0",
+    "expo-constants": "~58.0.16",
+    "expo-linking": "~58.0.17",
+    "expo-secure-store": "~58.0.3",
+    "expo-splash-screen": "~58.0.15",
+    "expo-status-bar": "~58.0.5",
+    "expo-web-browser": "~58.1.0",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-nitro-modules": "^0.37.2",
+    "react-native-quick-base64": "^3.0.3",
+    "react-native-quick-crypto": "^1.1.10",
     "viem": "^2.58.8",
     "wagmi": "^3.7.12"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
-    "@types/react": "~19.1.0",
-    "babel-preset-expo": "~54.0.12",
+    "@types/react": "~19.3.0",
+    "babel-preset-expo": "~58.0.0",
     "buffer": "^6.0.3",
     "crypto-browserify": "^3.12.1",
     "empty-module": "^0.0.2",
     "process": "^0.11.10",
     "readable-stream": "^4.8.0",
-    "typescript": "~5.9.2"
+    "typescript": "~6.0.3"
   },
   "private": true
 }

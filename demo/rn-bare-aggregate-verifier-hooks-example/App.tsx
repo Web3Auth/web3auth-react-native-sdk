@@ -1,4 +1,3 @@
-import * as WebBrowser from '@toruslabs/react-native-web-browser';
 import {
   AUTH_CONNECTION,
   useEnableMFA,
@@ -12,9 +11,10 @@ import {
   useWeb3AuthUser,
   Web3AuthProvider,
 } from '@web3auth/react-native-sdk';
+import * as SecureStore from 'expo-secure-store';
+import * as WebBrowser from 'expo-web-browser';
 import React, { useState } from 'react';
 import { Button, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
-import EncryptedStorage from 'react-native-encrypted-storage';
 import { createPublicClient, createWalletClient, custom, formatEther } from 'viem';
 
 import web3AuthContextConfig from './web3authConfig';
@@ -150,7 +150,7 @@ export default function App() {
     // IMP START - Setup Web3Auth Provider
     <Web3AuthProvider
       webBrowser={WebBrowser}
-      storage={EncryptedStorage}
+      storage={SecureStore}
       config={web3AuthContextConfig}>
       <HomeScreen />
     </Web3AuthProvider>
