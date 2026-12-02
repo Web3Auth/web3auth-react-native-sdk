@@ -806,6 +806,30 @@ describe("scoped local session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
+  it.each(["login", "MFA"])("keeps the new account's credentials when an earlier %s callback returns", async (flow) => {
+    const { newSdk, browser, values } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    if (flow === "MFA") await sdk.connectTo(hosted());
+    const opened = deferred();
+    const release = deferred();
+    browser.openAuthSessionAsync.mockImplementationOnce(async () => {
+      opened.resolve();
+      await release.promise;
+      return { type: "success", url: `${redirectUrl}#sessionId=0x${"34".repeat(32)}&accessToken=old-access&refreshToken=old-refresh&idToken=old-id` };
+    });
+    const earlier = flow === "MFA" ? sdk.enableMFA() : sdk.connectTo(hosted());
+    await opened.promise;
+    await sdk.connectTo(hosted());
+    release.resolve();
+    const outcome = await Promise.allSettled([earlier]);
+    expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)))).toBe(sessionId);
+    expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.ACCESS_TOKEN)))).toBe("mock-access");
+    expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.REFRESH_TOKEN)))).toBe("mock-refresh");
+    expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.ID_TOKEN)))).toBe("mock-id");
+    expect(outcome[0].status).toBe("rejected");
+  });
+
   it("ignores a hosted browser result that arrives after logout", async () => {
     const { newSdk, browser, values, sentinels } = fixture();
     const sdk = newSdk();

@@ -125,7 +125,7 @@ class Web3Auth implements IWeb3Auth {
 
   private readonly pendingSessionPersistence = new Set<Promise<unknown>>();
 
-  private logoutGeneration = 0;
+  private sessionGeneration = 0;
 
   private localCleanupRequired = false;
 
@@ -417,7 +417,7 @@ class Web3Auth implements IWeb3Auth {
   }
 
   async logout(): Promise<void> {
-    this.logoutGeneration += 1;
+    this.sessionGeneration += 1;
     if (!(await this.runSessionCleanup())) throw LoginError.userNotLoggedIn();
   }
 
@@ -594,7 +594,7 @@ class Web3Auth implements IWeb3Auth {
     if (!this.currentSessionId) {
       throw LoginError.userNotLoggedIn();
     }
-    const generation = this.logoutGeneration;
+    const generation = this.sessionGeneration;
     await this.refreshSession();
     if (this.state.userInfo.isMfaEnabled) {
       throw LoginError.mfaAlreadyEnabled();
@@ -675,7 +675,7 @@ class Web3Auth implements IWeb3Auth {
     if (!this.currentSessionId) {
       throw LoginError.userNotLoggedIn();
     }
-    const generation = this.logoutGeneration;
+    const generation = this.sessionGeneration;
     await this.refreshSession();
     // manageMFA requires MFA already enabled; use enableMFA() first when it is not.
     if (!this.state.userInfo.isMfaEnabled) {
@@ -832,7 +832,7 @@ class Web3Auth implements IWeb3Auth {
 
   public async connectTo(loginParams: SdkLoginParams): Promise<Connection | null> {
     if (!this.ready) throw InitializationError.notInitialized("Please call init first.");
-    const generation = this.logoutGeneration;
+    const generation = ++this.sessionGeneration;
     await this.runSessionCleanup();
     if (!this.commonJRPCProvider) await this.setupCommonJRPCProvider();
     this.assertNotLoggedOut(generation);
@@ -1165,7 +1165,7 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private assertNotLoggedOut(generation: number): void {
-    if (generation !== this.logoutGeneration) throw LoginError.userNotLoggedIn();
+    if (generation !== this.sessionGeneration) throw LoginError.userNotLoggedIn();
   }
 
   private persistSession(generation: number, persist: () => Promise<void>): Promise<void> {
