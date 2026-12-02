@@ -6,7 +6,7 @@ import { AUTH_CONNECTION, BUILD_ENV, WEB3AUTH_NETWORK } from "@web3auth/auth";
 import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deriveStorageNamespace, SESSION_STORAGE_KEYS } from "./session/storageScope";
+import { CLEANUP_STORAGE_KEYS, deriveStorageNamespace, SESSION_STORAGE_KEYS } from "./session/storageScope";
 import type { AuthUserInfo, SdkLoginParams } from "./types/interface";
 import Web3Auth from "./Web3Auth";
 
@@ -71,6 +71,7 @@ const nativeKey = (key: string, project = clientId) => {
   return `${namespace}:${key}`.replace(/[^A-Za-z0-9._-]/g, "_");
 };
 
+const cleanupKey = (key: string) => `cleanup_${nativeKey(key)}`;
 const removalError = () => new Error("An error occured while removing value");
 const provider = () => Object.assign(new EventEmitter(), { updateProviderEngineProxy: vi.fn() });
 
@@ -192,6 +193,24 @@ describe("attributed remote session cleanup", () => {
     values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.ACCESS_TOKEN)), "stored-access");
     values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.REFRESH_TOKEN)), "stored-refresh");
   }
+
+  it.each(["session_cleanup_pending", "session_share_owner"])(
+    "restores an upgraded session without touching the historical %s share",
+    async (alias) => {
+      const { newSdk, values } = fixture(alias);
+      seedCitadel(values);
+      values.set(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID), clientId);
+      values.set(nativeKey(alias), "historical-share");
+      const before = new Map(values);
+      const sdk = newSdk();
+
+      await sdk.init();
+
+      expect(sdk.connected).toBe(true);
+      expect(sdk.accessToken).toBe("stored-access");
+      expect(values).toEqual(before);
+    }
+  );
 
   it.each(["true", "false"])("attempts both backends with persisted SFA flag %s, despite remote failures", async (flag) => {
     const http = useRealCitadelLogout();
@@ -632,7 +651,7 @@ describe("scoped local session cleanup", () => {
     expect(sdk.connected).toBe(true);
     eraseFailures.add(shareKey);
     vi.mocked(AuthSessionManager.prototype.logout).mockImplementationOnce(async () => {
-      if (values.get(nativeKey(SESSION_STORAGE_KEYS.SHARE_OWNER)) !== "individual") {
+      if (values.get(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER)) !== "individual") {
         throw new Error("Missing owner before manager logout");
       }
       ownerRecorded();
@@ -640,7 +659,7 @@ describe("scoped local session cleanup", () => {
     const ownerRecorded = vi.fn();
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);
     expect(ownerRecorded).toHaveBeenCalledOnce();
-    expect(values.get(nativeKey(SESSION_STORAGE_KEYS.SHARE_OWNER))).toBe("individual");
+    expect(values.get(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER))).toBe("individual");
 
     const restarted = newSdk();
     await restarted.init();
@@ -656,7 +675,7 @@ describe("scoped local session cleanup", () => {
     values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)), sessionId);
     values.set(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID), clientId);
     values.set(nativeKey("grouped"), "mock-share");
-    values.set(nativeKey(SESSION_STORAGE_KEYS.SHARE_OWNER), "grouped");
+    values.set(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER), "grouped");
     const sdk = newSdk();
     await sdk.init();
     expect(sdk.userInfo()).toBeUndefined();
@@ -850,7 +869,7 @@ describe("scoped local session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
-  it.each([SESSION_STORAGE_KEYS.SHARE_OWNER, SESSION_STORAGE_KEYS.CLEANUP_PENDING, `${sessionKey}/${STORAGE_KEYS.SESSION_ID}`])(
+  it.each([SESSION_STORAGE_KEYS.SFA_SESSION_ID, `${sessionKey}/${STORAGE_KEYS.SESSION_ID}`])(
     "does not save a share at reserved native alias %s",
     async (alias) => {
       mockHostedUser(alias);
@@ -873,10 +892,10 @@ describe("scoped local session cleanup", () => {
     const sdk = newSdk();
     await sdk.init();
     await sdk.connectTo(hosted());
-    values.set(nativeKey(SESSION_STORAGE_KEYS.SHARE_OWNER), "session/cleanup/pending");
+    values.set(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER), "session/cleanup/pending");
     eraseFailures.add(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID));
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);
-    expect(values.get(nativeKey(SESSION_STORAGE_KEYS.CLEANUP_PENDING))).toBe("true");
+    expect(values.get(cleanupKey(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING))).toBe("true");
   });
 
   it("checkpoints the real share for restart when its stored owner is a reserved alias", async () => {
@@ -884,7 +903,7 @@ describe("scoped local session cleanup", () => {
     const sdk = newSdk();
     await sdk.init();
     await sdk.connectTo(hosted());
-    values.set(nativeKey(SESSION_STORAGE_KEYS.SHARE_OWNER), SESSION_STORAGE_KEYS.CLIENT_ID);
+    values.set(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER), SESSION_STORAGE_KEYS.CLIENT_ID);
     const shareKey = nativeKey("individual");
     eraseFailures.add(shareKey);
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);

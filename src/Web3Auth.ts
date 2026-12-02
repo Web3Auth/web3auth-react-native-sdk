@@ -46,6 +46,7 @@ import { InitializationError, LoginError, RequestError } from "./errors";
 import KeyStore from "./session/KeyStore";
 import KeyStoreAdapter, { sanitizeKey } from "./session/KeyStoreAdapter";
 import {
+  CLEANUP_STORAGE_KEYS,
   deriveStorageNamespace,
   hasSessionClientIdMismatch,
   isStoredClientIdValid,
@@ -104,6 +105,8 @@ class Web3Auth implements IWeb3Auth {
   private keyStore: KeyStore;
 
   private storageAdapter: KeyStoreAdapter;
+
+  private cleanupStorage: KeyStoreAdapter;
 
   private state: State;
 
@@ -195,16 +198,16 @@ class Web3Auth implements IWeb3Auth {
     this.options = options;
     this.webBrowser = webBrowser;
     this.keyStore = new KeyStore(storage);
-    this.storageAdapter = new KeyStoreAdapter(
-      this.keyStore,
-      deriveStorageNamespace({
-        redirectUrl: options.redirectUrl,
-        clientId: options.clientId,
-        network: options.network,
-        buildEnv: options.buildEnv,
-        sessionScope: options.sessionKey || "auth_store",
-      })
-    );
+    const namespace = deriveStorageNamespace({
+      redirectUrl: options.redirectUrl,
+      clientId: options.clientId,
+      network: options.network,
+      buildEnv: options.buildEnv,
+      sessionScope: options.sessionKey || "auth_store",
+    });
+    this.storageAdapter = new KeyStoreAdapter(this.keyStore, namespace);
+    // Historical shares can use any alias under namespace, so prefix rather than append.
+    this.cleanupStorage = new KeyStoreAdapter(this.keyStore, `cleanup_${namespace}`);
 
     this.analytics = new Analytics({ buildEnv: options.buildEnv });
     if (options.disableAnalytics) this.analytics.disable();
@@ -360,7 +363,7 @@ class Web3Auth implements IWeb3Auth {
       this.analytics.setGlobalProperties({ team_id: this.projectConfig.teamId });
 
       // A previous cleanup may have been interrupted before an existing handle was erased.
-      if (await this.storageAdapter.get(SESSION_STORAGE_KEYS.CLEANUP_PENDING)) {
+      if (await this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING)) {
         await this.finishLocalSessionCleanup({ duringInit: true }).catch((e) => {
           // Remain disconnected; either login path or explicit logout can retry the erase.
           log.error("Error resuming local session cleanup: ", e);
@@ -821,7 +824,8 @@ class Web3Auth implements IWeb3Auth {
     const result = await this.pendingAuthorization;
     if (result.status === "authorized" && !this.pendingCleanup) return;
     await this.runSessionCleanup(async () => {
-      const canRevoke = result.status === "unavailable" && (await this.readCleanupEvidence(SESSION_STORAGE_KEYS.CLEANUP_PENDING)) === null;
+      const canRevoke =
+        result.status === "unavailable" && (await this.readCleanupEvidence(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING, this.cleanupStorage)) === null;
       await this.finishLocalSessionCleanup({
         beforeErase: canRevoke ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined,
       });
@@ -1126,7 +1130,7 @@ class Web3Auth implements IWeb3Auth {
     // Historical verifier aliases are raw; compare the actual native key shape.
     if (!alias) return false;
     const nativeAlias = sanitizeKey(alias);
-    return ![...this.sessionStorageAliases, ...Object.values(SESSION_STORAGE_KEYS)].some((key) => sanitizeKey(key) === nativeAlias);
+    return !this.sessionStorageAliases.some((key) => sanitizeKey(key) === nativeAlias);
   }
 
   private readonly onProviderChainChanged = (chainId: string) => this.setCurrentChain(chainId);
@@ -1152,7 +1156,7 @@ class Web3Auth implements IWeb3Auth {
       const canRevoke =
         !this.localCleanupRequired &&
         authorization?.status !== "unbound" &&
-        (await this.readCleanupEvidence(SESSION_STORAGE_KEYS.CLEANUP_PENDING)) === null;
+        (await this.readCleanupEvidence(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING, this.cleanupStorage)) === null;
       await this.finishLocalSessionCleanup({
         beforeErase: canRevoke ? () => this.revokeSessionCredentials(active && !unavailable, unavailable?.citadelBeforeAuthorize) : undefined,
       });
@@ -1184,9 +1188,9 @@ class Web3Auth implements IWeb3Auth {
     await this.storageAdapter.drainWrites();
   }
 
-  private async readCleanupEvidence(key: string): Promise<string | null | undefined> {
+  private async readCleanupEvidence(key: string, storage = this.storageAdapter): Promise<string | null | undefined> {
     try {
-      return await this.storageAdapter.get(key);
+      return await storage.get(key);
     } catch (e) {
       // An unreadable alias is not evidence of ownership or absence.
       log.error("Error reading session cleanup evidence: ", e);
@@ -1667,8 +1671,10 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private async hasSessionResidue(): Promise<boolean> {
-    const keys = [...this.sessionStorageAliases, SESSION_STORAGE_KEYS.SHARE_OWNER, SESSION_STORAGE_KEYS.CLEANUP_PENDING];
-    const values = await Promise.allSettled(keys.map((key) => this.storageAdapter.get(key)));
+    const values = await Promise.allSettled([
+      ...this.sessionStorageAliases.map((key) => this.storageAdapter.get(key)),
+      ...Object.values(CLEANUP_STORAGE_KEYS).map((key) => this.cleanupStorage.get(key)),
+    ]);
     // An unreadable session alias is not an empty namespace. Try erasing it.
     return values.some((value) => value.status === "rejected" || value.value !== null);
   }
@@ -1676,19 +1682,19 @@ class Web3Auth implements IWeb3Auth {
   private async saveSessionShare(): Promise<void> {
     const alias = this.outgoingShareFromUser;
     if (!alias) return;
-    const ownerKey = SESSION_STORAGE_KEYS.SHARE_OWNER;
-    const previousAlias = await this.storageAdapter.get(ownerKey);
+    const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
+    const previousAlias = await this.cleanupStorage.get(ownerKey);
     if (this.isShareAlias(previousAlias) && previousAlias !== alias) await this.storageAdapter.remove(previousAlias);
-    await this.storageAdapter.set(ownerKey, alias);
+    await this.cleanupStorage.set(ownerKey, alias);
     await this.storageAdapter.set(alias, this.state.userInfo.dappShare);
   }
 
   private async clearOwnedSessionShare(): Promise<void> {
-    const ownerKey = SESSION_STORAGE_KEYS.SHARE_OWNER;
-    const storedAlias = await this.storageAdapter.get(ownerKey);
+    const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
+    const storedAlias = await this.cleanupStorage.get(ownerKey);
     const alias = this.isShareAlias(storedAlias) ? storedAlias : this.outgoingShareAlias;
     if (alias) await this.storageAdapter.remove(alias);
-    if (storedAlias !== null || alias) await this.storageAdapter.remove(ownerKey);
+    if (storedAlias !== null || alias) await this.cleanupStorage.remove(ownerKey);
     this.outgoingShareAlias = undefined;
   }
 
@@ -1727,15 +1733,15 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private async eraseLocalSessionStorage(beforeErase?: () => Promise<void>): Promise<void> {
-    const pendingKey = SESSION_STORAGE_KEYS.CLEANUP_PENDING;
+    const pendingKey = CLEANUP_STORAGE_KEYS.CLEANUP_PENDING;
     // Checkpoint the retry before a manager can discard the session records.
     // A failed checkpoint must not skip the independent removal attempts below.
-    const checkpoints = [this.storageAdapter.set(pendingKey, "true")];
+    const checkpoints = [this.cleanupStorage.set(pendingKey, "true")];
     if (this.outgoingShareAlias) {
-      const ownerKey = SESSION_STORAGE_KEYS.SHARE_OWNER;
+      const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
       const alias = this.outgoingShareAlias;
       checkpoints.push(
-        this.storageAdapter.get(ownerKey).then((owner) => (this.isShareAlias(owner) ? undefined : this.storageAdapter.set(ownerKey, alias)))
+        this.cleanupStorage.get(ownerKey).then((owner) => (this.isShareAlias(owner) ? undefined : this.cleanupStorage.set(ownerKey, alias)))
       );
     }
     const checkpointResults = await Promise.allSettled(checkpoints);
@@ -1744,7 +1750,7 @@ class Web3Auth implements IWeb3Auth {
     for (const result of checkpointResults) {
       if (result.status === "rejected") throw result.reason;
     }
-    await this.storageAdapter.remove(pendingKey);
+    await this.cleanupStorage.remove(pendingKey);
     this.localCleanupRequired = false;
   }
 
