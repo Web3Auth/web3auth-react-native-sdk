@@ -909,8 +909,11 @@ describe("scoped local session cleanup", () => {
     });
     const hostedAuthorize = vi.mocked(AuthSessionManager.prototype.authorize);
     hostedAuthorize.mockResolvedValue({ privKey: "mock-sfa-key", userInfo: { isMfaEnabled: true } as AuthUserInfo });
+    const invalidate = vi.mocked(StorageManager.prototype.invalidateSession);
+    invalidate.mockRejectedValueOnce(new Error("SFA service unavailable"));
     if (action === "enable") await expect(sdk.enableMFA()).resolves.toBe(true);
     else await expect(sdk.manageMFA()).resolves.toBeUndefined();
+    expect(invalidate).toHaveBeenCalledOnce();
     expect(hostedAuthorize).toHaveBeenCalledOnce();
     expect(sdk.userInfo().isMfaEnabled).toBe(true);
     expect(values.has(nativeKey(SESSION_STORAGE_KEYS.IS_SFA))).toBe(false);

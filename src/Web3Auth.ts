@@ -1514,7 +1514,12 @@ class Web3Auth implements IWeb3Auth {
       await this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId);
       await this.sessionManager.setTokens(tokens);
       if (replacingSfa) {
-        // Clear the handle first so an interrupted switch cannot restore the old route.
+        try {
+          await this.sfaSessionManager!.invalidateSession();
+        } catch (e) {
+          log.error("Error invalidating SFA session during hosted transition: ", e);
+        }
+        // Clear the handle before the flag so an interrupted switch cannot restore the old route.
         await this.storageAdapter.remove(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
         await this.storageAdapter.remove(SESSION_STORAGE_KEYS.IS_SFA);
       }
