@@ -295,13 +295,6 @@ class Web3Auth implements IWeb3Auth {
     return this.isShareAlias(alias) ? alias : undefined;
   }
 
-  private isShareAlias(alias: string | null | undefined): alias is string {
-    // Historical verifier aliases are raw; compare the actual native key shape.
-    if (!alias) return false;
-    const nativeAlias = sanitizeKey(alias);
-    return ![...this.sessionStorageAliases, ...Object.values(SESSION_STORAGE_KEYS)].some((key) => sanitizeKey(key) === nativeAlias);
-  }
-
   on(event: "connected" | "disconnected", listener: () => void): this {
     if (!this._listeners.has(event)) this._listeners.set(event, new Set());
     this._listeners.get(event).add(listener);
@@ -1037,6 +1030,7 @@ class Web3Auth implements IWeb3Auth {
       };
     }
 
+    const commonProvider = this.commonJRPCProvider;
     const eoaProvider = new EthereumPrivateKeyProvider({
       config: {
         keyExportEnabled: this.projectConfig?.enableKeyExport,
@@ -1046,40 +1040,30 @@ class Web3Auth implements IWeb3Auth {
     await eoaProvider.setupProvider(privateKey);
 
     // EIP-155: optional AA wrapping, then expose the common EIP-1193 proxy.
-    if (this.currentChainNamespace === CHAIN_NAMESPACES.EIP155) {
-      let ethereumProvider: IProvider = eoaProvider;
+    const chainNamespace = this.currentChainNamespace;
+    let ethereumProvider: IProvider = eoaProvider;
+    if (chainNamespace === CHAIN_NAMESPACES.EIP155) {
       const is7702SmartAccount = this.options.accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702;
       // EIP-7702 uses EOA + 5792/7702 RPC only; skip ERC-4337 AA provider wrapping
       if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
         const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((chain) => chain.chainId) || []);
-        const aaProvider = await accountAbstractionProvider({
+        ethereumProvider = await accountAbstractionProvider({
           accountAbstractionConfig: this.options.accountAbstractionConfig,
           provider: eoaProvider,
           chain: this.currentChain,
           chains: this.options.chains.filter((chain) => aaChainIds.has(chain.chainId)),
         });
-        ethereumProvider = aaProvider;
       }
-
-      this.commonJRPCProvider?.updateProviderEngineProxy(ethereumProvider);
-      return {
-        ethereumProvider: this.commonJRPCProvider ?? ethereumProvider,
-        solanaWallet: null,
-        connectorName: WALLET_CONNECTORS.AUTH,
-        connectorNamespace: CONNECTOR_NAMESPACES.EIP155,
-      };
     }
 
-    // OTHER (and any non-Solana / non-EIP-155 namespace): keep the EOA provider for key/RPC
-    // access, but do not wrap AA or claim an EIP-155 connector namespace.
-    // Mirrors the previous WalletResult OTHER branch (provider set, signer null).
-    this.commonJRPCProvider?.updateProviderEngineProxy(eoaProvider as IProvider);
+    if (commonProvider !== this.commonJRPCProvider) throw LoginError.userNotLoggedIn();
+    commonProvider?.updateProviderEngineProxy(ethereumProvider);
     return {
-      ethereumProvider: this.commonJRPCProvider ?? eoaProvider,
+      ethereumProvider: commonProvider ?? ethereumProvider,
       solanaWallet: null,
       connectorName: WALLET_CONNECTORS.AUTH,
       // CONNECTOR_NAMESPACES has no OTHER; preserve the chain namespace at runtime.
-      connectorNamespace: this.currentChainNamespace as ConnectorNamespaceType,
+      connectorNamespace: chainNamespace as ConnectorNamespaceType,
     };
   }
 
@@ -1136,6 +1120,13 @@ class Web3Auth implements IWeb3Auth {
     });
     provider.on("chainChanged", this.onProviderChainChanged);
     this.commonJRPCProvider = provider;
+  }
+
+  private isShareAlias(alias: string | null | undefined): alias is string {
+    // Historical verifier aliases are raw; compare the actual native key shape.
+    if (!alias) return false;
+    const nativeAlias = sanitizeKey(alias);
+    return ![...this.sessionStorageAliases, ...Object.values(SESSION_STORAGE_KEYS)].some((key) => sanitizeKey(key) === nativeAlias);
   }
 
   private readonly onProviderChainChanged = (chainId: string) => this.setCurrentChain(chainId);

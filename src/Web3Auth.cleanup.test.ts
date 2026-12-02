@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { encryptData, hexToBytes } from "@toruslabs/metadata-helpers";
 import { AuthSessionManager, STORAGE_KEYS, StorageManager } from "@toruslabs/session-manager";
 import { AUTH_CONNECTION, BUILD_ENV, WEB3AUTH_NETWORK } from "@web3auth/auth";
+import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { deriveStorageNamespace, SESSION_STORAGE_KEYS } from "./session/storageScope";
@@ -982,6 +983,31 @@ describe("scoped local session cleanup", () => {
       rebuild.resolve();
       await logout.catch(() => {});
     }
+  });
+
+  it("does not attach a stale signer to the next login's provider", async () => {
+    const sdk = fixture().newSdk();
+    await sdk.init();
+    const started = deferred();
+    const release = deferred();
+    vi.spyOn(EthereumPrivateKeyProvider.prototype, "setupProvider").mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    const staleLogin = sdk.connectTo(sfa);
+    await started.promise;
+    const nextProvider = provider();
+    doubles.setupCommonProvider.mockResolvedValueOnce(nextProvider);
+    try {
+      await sdk.logout();
+      const connection = await sdk.connectTo(hosted());
+      expect(connection?.ethereumProvider).toBe(nextProvider);
+      expect(nextProvider.updateProviderEngineProxy).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await expect(staleLogin).rejects.toThrow(/not logged in/i);
+    }
+    expect(nextProvider.updateProviderEngineProxy).toHaveBeenCalledOnce();
   });
 
   it("discards a delayed wallet access-token read after disconnect", async () => {
