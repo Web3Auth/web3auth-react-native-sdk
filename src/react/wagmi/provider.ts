@@ -11,7 +11,7 @@ import { createWagmiBridgeController, type DisconnectOriginRef } from "./sync";
 
 type WagmiBridgeContextValue = {
   originRef: DisconnectOriginRef;
-  providerRef: { current: EIP1193Provider | null };
+  getProvider: () => EIP1193Provider | null;
 };
 
 const WagmiBridgeContext = createContext<WagmiBridgeContextValue | null>(null);
@@ -34,25 +34,19 @@ function Web3AuthWagmiProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     const bridge = bridgeRef.current;
-    if (!bridge) return undefined;
+    if (!bridge || !bridgeContext) return undefined;
 
-    const unsubscribe = bridge.watchSpontaneousDisconnect(async () => {
+    return bridge.watchSpontaneousDisconnect(async () => {
       if (!web3Auth?.connected) return;
       await web3Auth.logout();
-    });
-
-    return () => {
-      unsubscribe();
-    };
-  }, [web3Auth, wagmiConfig]);
+    }, bridgeContext.getProvider);
+  }, [bridgeContext, web3Auth, wagmiConfig]);
 
   useEffect(() => {
     const bridge = bridgeRef.current;
-    const bridgeContextValue = bridgeContext;
-    if (!bridge || !bridgeContextValue) return undefined;
+    if (!bridge) return undefined;
 
     const ethereumProvider = (connection?.ethereumProvider as EIP1193Provider | null) ?? null;
-    bridgeContextValue.providerRef.current = ethereumProvider;
     const shouldBind = Boolean(isConnected && connection && ethereumProvider);
 
     bridge
@@ -79,8 +73,7 @@ function Web3AuthWagmiProvider({ children }: PropsWithChildren) {
 }
 
 export function WagmiProvider({ children, config, ...props }: PropsWithChildren<WagmiProviderProps>) {
-  const { web3Auth, isInitialized, connection } = useWeb3Auth();
-  const providerRef = useRef<EIP1193Provider | null>(null);
+  const { web3Auth, isInitialized } = useWeb3Auth();
   const originRef = useRef<DisconnectOriginRef>({ current: null }).current;
   const logoutRef = useRef<() => Promise<void>>(async () => undefined);
   const configOverridesRef = useRef(config);
@@ -91,7 +84,17 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
     await web3Auth.logout();
   };
 
-  providerRef.current = (connection?.ethereumProvider as EIP1193Provider | null) ?? null;
+  const bridgeContext = useMemo<WagmiBridgeContextValue>(
+    () => ({
+      originRef,
+      getProvider: () => {
+        // Logout can clear the SDK connection before React renders the change.
+        if (!web3Auth?.connected) return null;
+        return (web3Auth.connection?.ethereumProvider as EIP1193Provider | null) ?? null;
+      },
+    }),
+    [originRef, web3Auth]
+  );
 
   const finalConfig = useMemo(() => {
     web3Auth?.setAnalyticsProperties({ wagmi_enabled: true });
@@ -102,22 +105,14 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
       preferredChainId: web3Auth.currentChainId,
       // Captured at initialization; remount WagmiProvider to apply new overrides.
       configOverrides: configOverridesRef.current,
-      getProvider: () => providerRef.current,
+      getProvider: bridgeContext.getProvider,
       getDisconnectOrigin: () => originRef.current,
       setDisconnectOrigin: (origin: DisconnectOrigin) => {
         originRef.current = origin;
       },
       onWagmiDisconnect: () => logoutRef.current(),
     });
-  }, [originRef, web3Auth, isInitialized]);
-
-  const bridgeContext = useMemo<WagmiBridgeContextValue>(
-    () => ({
-      originRef,
-      providerRef,
-    }),
-    [originRef]
-  );
+  }, [bridgeContext, originRef, web3Auth, isInitialized]);
 
   return createElement(
     WagmiBridgeContext.Provider,

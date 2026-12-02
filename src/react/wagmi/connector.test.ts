@@ -1,4 +1,4 @@
-import { createConfig, http } from "@wagmi/core";
+import { connect, createConfig, disconnect, getConnections, http } from "@wagmi/core";
 import { mainnet } from "@wagmi/core/chains";
 import { EventEmitter } from "events";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -210,6 +210,37 @@ describe("createWeb3AuthConnector", () => {
         accounts: ["0x2222222222222222222222222222222222222222"],
       })
     );
+    expect(origin).toBeNull();
+  });
+
+  it("clears the Wagmi connection when explicit logout disconnects locally before rejecting", async () => {
+    const provider = new FakeProvider();
+    let current: FakeProvider | null = provider;
+    let origin: DisconnectOrigin = null;
+    const cleanupError = new Error("local cleanup failed");
+    const onWagmiDisconnect = vi.fn(async () => {
+      current = null;
+      throw cleanupError;
+    });
+    const config = createTestConfig(() => current, {
+      onWagmiDisconnect,
+      getDisconnectOrigin: () => origin,
+      setDisconnectOrigin: (next) => {
+        origin = next;
+      },
+    });
+    const connector = config.connectors[0]!;
+    await connect(config, { connector });
+    const disconnectOrigin = vi.fn(() => origin);
+    connector.emitter.on("disconnect", disconnectOrigin);
+
+    await expect(disconnect(config, { connector })).rejects.toBe(cleanupError);
+
+    expect(config.state.status).toBe("disconnected");
+    expect(getConnections(config)).toHaveLength(0);
+    expect(provider.eventNames()).toEqual([]);
+    expect(disconnectOrigin).toHaveReturnedWith(DISCONNECT_ORIGIN.WAGMI);
+    expect(onWagmiDisconnect).toHaveBeenCalledTimes(1);
     expect(origin).toBeNull();
   });
 

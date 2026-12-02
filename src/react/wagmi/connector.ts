@@ -119,15 +119,18 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
       setDisconnectOrigin?.(DISCONNECT_ORIGIN.WAGMI);
       try {
         if (onWagmiDisconnect) await onWagmiDisconnect();
-        // Only tear down listeners after logout succeeds. Wagmi clears its
-        // connection only when disconnect() resolves; a rejected logout must
-        // leave listeners intact so the still-connected session stays live.
         removeProviderListeners();
         queueMicrotask(() => {
           if (getDisconnectOrigin?.() === DISCONNECT_ORIGIN.WAGMI) setDisconnectOrigin?.(null);
         });
       } catch (error) {
-        setDisconnectOrigin?.(null);
+        try {
+          // Wagmi's disconnect action won't update its state on rejection.
+          // Emit the disconnect while the origin still suppresses another logout.
+          if (!getProvider()) this.onDisconnect();
+        } finally {
+          setDisconnectOrigin?.(null);
+        }
         throw error;
       }
     },
@@ -155,7 +158,7 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
     },
     onAccountsChanged(accounts) {
       if (accounts.length === 0) {
-        config.emitter.emit("disconnect");
+        this.onDisconnect();
         return;
       }
       if (!accounts.every((account) => typeof account === "string" && isAddress(account))) {

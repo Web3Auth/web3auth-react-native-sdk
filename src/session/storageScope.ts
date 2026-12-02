@@ -5,6 +5,8 @@ export const SESSION_STORAGE_KEYS = {
   CLIENT_ID: "session_web3auth_client_id",
   IS_SFA: "sfa_storage_is_sfa",
   SFA_SESSION_ID: "sfa_session_id",
+  SHARE_OWNER: "session_share_owner",
+  CLEANUP_PENDING: "session_cleanup_pending",
 } as const;
 
 type StorageNamespaceParams = {

@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { disconnect, getConnections } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
 import { EventEmitter } from "events";
 import { createElement, useEffect, useState } from "react";
@@ -123,6 +124,55 @@ describe("WagmiProvider", () => {
       expect(latest.connectorCount).toBe(1);
     });
     expect(web3Auth.setAnalyticsProperties).toHaveBeenCalledWith({ wagmi_enabled: true });
+  });
+
+  it.each(["explicit", "spontaneous"])("uses the SDK state after %s logout rejects before React observes the disconnect", async (mode) => {
+    const provider = new FakeProvider();
+    const web3Auth = createFakeWeb3Auth(provider, true);
+    const renderedConnection = web3Auth.connection;
+    const cleanupError = new Error("local cleanup failed");
+    web3Auth.logout.mockImplementation(async () => {
+      web3Auth.connected = false;
+      web3Auth.connection = null;
+      throw cleanupError;
+    });
+    useWeb3AuthMock.mockReturnValue({
+      web3Auth,
+      isInitialized: true,
+      isConnected: true,
+      connection: renderedConnection,
+    });
+
+    let config!: ReturnType<typeof useConfig>;
+    function Probe(): null {
+      config = useConfig();
+      return null;
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        createElement(QueryClientProvider, { client: new QueryClient() }, createElement(WagmiProvider, null, createElement(Probe)))
+      );
+    });
+    try {
+      const connector = getConnections(config)[0]!.connector;
+      const reconnect = vi.spyOn(connector, "connect");
+      await act(async () => {
+        if (mode === "explicit") {
+          await expect(disconnect(config, { connector })).rejects.toBe(cleanupError);
+        } else {
+          provider.emit("accountsChanged", []);
+        }
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(config.state.status).toBe("disconnected");
+      expect(getConnections(config)).toHaveLength(0);
+      expect(provider.eventNames()).toEqual([]);
+      expect(web3Auth.logout).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
   });
 
   it("does not bind when there is no ethereum provider", async () => {
