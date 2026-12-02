@@ -84,6 +84,7 @@ import { createNativeSolanaWallet } from "./wallets";
 const isHexStrict = (hex: unknown): boolean => (typeof hex === "string" || typeof hex === "number") && /^(-)?0x[0-9a-f]*$/i.test(String(hex));
 
 const WEB3AUTH_REACT_NATIVE_SOURCE = "web3auth-react-native";
+const CHECKPOINT_SHARE_PREFIX = "share:";
 
 const isSessionHandle = (value: string | null | undefined): value is string => typeof value === "string" && /^(?:0x)?[\da-f]{64}$/i.test(value);
 
@@ -363,7 +364,12 @@ class Web3Auth implements IWeb3Auth {
       this.analytics.setGlobalProperties({ team_id: this.projectConfig.teamId });
 
       // A previous cleanup may have been interrupted before an existing handle was erased.
-      if (await this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING)) {
+      const checkpoint = await this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING);
+      if (checkpoint) {
+        if (checkpoint.startsWith(CHECKPOINT_SHARE_PREFIX)) {
+          const alias = checkpoint.slice(CHECKPOINT_SHARE_PREFIX.length);
+          if (this.isShareAlias(alias)) this.outgoingShareAlias = alias;
+        }
         await this.finishLocalSessionCleanup({ duringInit: true }).catch((e) => {
           // Remain disconnected; either login path or explicit logout can retry the erase.
           log.error("Error resuming local session cleanup: ", e);
@@ -1689,20 +1695,18 @@ class Web3Auth implements IWeb3Auth {
     await this.storageAdapter.set(alias, this.state.userInfo.dappShare);
   }
 
-  private async clearOwnedSessionShare(): Promise<void> {
-    const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
-    const storedAlias = await this.cleanupStorage.get(ownerKey);
-    const alias = this.isShareAlias(storedAlias) ? storedAlias : this.outgoingShareAlias;
-    if (alias) await this.storageAdapter.remove(alias);
-    if (storedAlias !== null || alias) await this.cleanupStorage.remove(ownerKey);
+  private async clearOwnedSessionShare(owner: PromiseSettledResult<string | null>): Promise<void> {
+    if (owner.status === "rejected") throw owner.reason;
+    if (this.outgoingShareAlias) await this.storageAdapter.remove(this.outgoingShareAlias);
+    if (owner.value !== null) await this.cleanupStorage.remove(CLEANUP_STORAGE_KEYS.SHARE_OWNER);
     this.outgoingShareAlias = undefined;
   }
 
-  private async clearNamespacedSessionAliases(): Promise<void> {
+  private async clearNamespacedSessionAliases(owner: PromiseSettledResult<string | null>): Promise<void> {
     await this.storageAdapter.drainRemovals();
     const results = await Promise.allSettled([
       ...this.sessionStorageAliases.map((key) => this.storageAdapter.remove(key)),
-      this.clearOwnedSessionShare(),
+      this.clearOwnedSessionShare(owner),
     ]);
     for (const result of results) {
       if (result.status === "rejected") throw result.reason;
@@ -1734,22 +1738,15 @@ class Web3Auth implements IWeb3Auth {
 
   private async eraseLocalSessionStorage(beforeErase?: () => Promise<void>): Promise<void> {
     const pendingKey = CLEANUP_STORAGE_KEYS.CLEANUP_PENDING;
-    // Checkpoint the retry before a manager can discard the session records.
-    // A failed checkpoint must not skip the independent removal attempts below.
-    const checkpoints = [this.cleanupStorage.set(pendingKey, "true")];
-    if (this.outgoingShareAlias) {
-      const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
-      const alias = this.outgoingShareAlias;
-      checkpoints.push(
-        this.cleanupStorage.get(ownerKey).then((owner) => (this.isShareAlias(owner) ? undefined : this.cleanupStorage.set(ownerKey, alias)))
-      );
-    }
-    const checkpointResults = await Promise.allSettled(checkpoints);
+    // Capture each result so neither storage error skips credential cleanup.
+    // An unreadable owner blocks share deletion; a failed checkpoint still prevents reporting success.
+    const [owner] = await Promise.allSettled([this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.SHARE_OWNER)]);
+    if (owner.status === "fulfilled" && this.isShareAlias(owner.value)) this.outgoingShareAlias = owner.value;
+    const marker = this.outgoingShareAlias ? `${CHECKPOINT_SHARE_PREFIX}${this.outgoingShareAlias}` : "true";
+    const [checkpoint] = await Promise.allSettled([this.cleanupStorage.set(pendingKey, marker)]);
     await beforeErase?.();
-    await this.clearNamespacedSessionAliases();
-    for (const result of checkpointResults) {
-      if (result.status === "rejected") throw result.reason;
-    }
+    await this.clearNamespacedSessionAliases(owner);
+    if (checkpoint.status === "rejected") throw checkpoint.reason;
     await this.cleanupStorage.remove(pendingKey);
     this.localCleanupRequired = false;
   }

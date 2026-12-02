@@ -639,6 +639,31 @@ describe("scoped local session cleanup", () => {
     await expect(restarted.logout()).resolves.toBeUndefined();
   });
 
+  it("resumes historical share cleanup when only the checkpoint write survived", async () => {
+    const { newSdk, values } = fixture();
+    const restart = fixture();
+    const pendingKey = cleanupKey(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING);
+    values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)), sessionId);
+    values.set(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID), clientId);
+    values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.REFRESH_TOKEN)), "mock-refresh");
+    values.set(nativeKey("individual"), "historical-share");
+    const sdk = newSdk();
+    await sdk.init();
+    for (const [key, value] of values) restart.values.set(key, value);
+    vi.mocked(AuthSessionManager.prototype.logout).mockImplementationOnce(async () => {
+      restart.values.set(pendingKey, values.get(pendingKey)!);
+    });
+    await sdk.logout();
+    expect(restart.values.get(pendingKey)).toBeTruthy();
+    expect(restart.values.has(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER))).toBe(false);
+
+    vi.mocked(AuthSessionManager.prototype.authorize).mockClear();
+    const restarted = restart.newSdk();
+    await restarted.init();
+    expect(AuthSessionManager.prototype.authorize).not.toHaveBeenCalled();
+    expect(restart.values).toEqual(restart.sentinels);
+  });
+
   it("uses the captured alias for a historical share whose restored user is known", async () => {
     const { newSdk, values, eraseFailures } = fixture();
     values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)), sessionId);
@@ -650,16 +675,7 @@ describe("scoped local session cleanup", () => {
     await sdk.init();
     expect(sdk.connected).toBe(true);
     eraseFailures.add(shareKey);
-    vi.mocked(AuthSessionManager.prototype.logout).mockImplementationOnce(async () => {
-      if (values.get(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER)) !== "individual") {
-        throw new Error("Missing owner before manager logout");
-      }
-      ownerRecorded();
-    });
-    const ownerRecorded = vi.fn();
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);
-    expect(ownerRecorded).toHaveBeenCalledOnce();
-    expect(values.get(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER))).toBe("individual");
 
     const restarted = newSdk();
     await restarted.init();
@@ -667,6 +683,26 @@ describe("scoped local session cleanup", () => {
     eraseFailures.delete(shareKey);
     await expect(restarted.logout()).resolves.toBeUndefined();
     expect(values.has(shareKey)).toBe(false);
+  });
+
+  it("does not erase the fallback share when an unreadable owner becomes available on retry", async () => {
+    const { newSdk, values, readFailures, eraseFailures } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(hosted());
+    const ownerKey = cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER);
+    values.set(ownerKey, "grouped");
+    values.set(nativeKey("grouped"), "owned-share");
+    readFailures.add(ownerKey);
+    vi.mocked(AuthSessionManager.prototype.logout).mockImplementationOnce(async () => {
+      readFailures.clear();
+    });
+    eraseFailures.add(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID));
+    await expect(sdk.logout()).rejects.toThrow();
+    eraseFailures.clear();
+    await newSdk().init();
+    expect(values.has(nativeKey("grouped"))).toBe(false);
+    expect(values.get(nativeKey("individual"))).toBe("mock-share");
   });
 
   it("uses the persisted owner when a restored session has no user info", async () => {
@@ -895,7 +931,7 @@ describe("scoped local session cleanup", () => {
     values.set(cleanupKey(CLEANUP_STORAGE_KEYS.SHARE_OWNER), "session/cleanup/pending");
     eraseFailures.add(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID));
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);
-    expect(values.get(cleanupKey(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING))).toBe("true");
+    expect(values.has(cleanupKey(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING))).toBe(true);
   });
 
   it("checkpoints the real share for restart when its stored owner is a reserved alias", async () => {
