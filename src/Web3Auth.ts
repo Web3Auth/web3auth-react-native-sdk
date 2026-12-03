@@ -1077,10 +1077,13 @@ class Web3Auth implements IWeb3Auth {
     if (!chain) throw InitializationError.invalidParams("current chain is required");
     const configuredChains = this.options.chains;
     if (!configuredChains) throw InitializationError.invalidParams("chains are required");
+    const evmChains = configuredChains.filter((configuredChain) => configuredChain.chainNamespace === CHAIN_NAMESPACES.EIP155);
+    const currentIsListed = evmChains.some((configuredChain) => configuredChain.chainId.toLowerCase() === chain.chainId.toLowerCase());
+    const signerChains = chain.chainNamespace === CHAIN_NAMESPACES.EIP155 && !currentIsListed ? [chain, ...evmChains] : evmChains;
     const signerProvider = createEvmSignerProvider({
       privateKey,
       currentChain: chain,
-      chains: configuredChains,
+      chains: signerChains,
       keyExportEnabled: this.projectConfig?.enableKeyExport,
     });
 

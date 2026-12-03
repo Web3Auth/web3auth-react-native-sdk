@@ -23,17 +23,30 @@ type EvmProviderEvents = {
   disconnect: () => void;
 };
 
+type TxTypeName = "eip1559" | "eip2930" | "eip4844" | "eip7702" | "legacy";
+
+type Quantity = string | number | bigint;
+
 type TxRequest = {
+  accessList?: { address: Address; storageKeys: Hex[] }[];
+  authorizationList?: readonly Record<string, unknown>[];
+  blobVersionedHashes?: Hex[];
+  blobs?: Hex[];
+  chainId?: Quantity;
   data?: Hex;
   from?: Address;
-  gas?: string | number | bigint;
-  gasLimit?: string | number | bigint;
-  gasPrice?: string | number | bigint;
-  maxFeePerGas?: string | number | bigint;
-  maxPriorityFeePerGas?: string | number | bigint;
-  nonce?: string | number | bigint;
+  gas?: Quantity;
+  gasLimit?: Quantity;
+  gasPrice?: Quantity;
+  input?: Hex;
+  maxFeePerBlobGas?: Quantity;
+  maxFeePerGas?: Quantity;
+  maxPriorityFeePerGas?: Quantity;
+  nonce?: Quantity;
+  sidecars?: unknown;
   to?: Address;
-  value?: string | number | bigint;
+  type?: number | string;
+  value?: Quantity;
 };
 
 export type EvmSignerProviderOptions = {
@@ -74,9 +87,39 @@ function toPrivateKey(privateKey: string): Hex {
   return hex as Hex;
 }
 
-function asBigInt(value: string | number | bigint | undefined): bigint | undefined {
+function asBigInt(value: Quantity | undefined): bigint | undefined {
   if (value === undefined) return undefined;
   return BigInt(value);
+}
+
+function toChainNumber(value: Quantity): number {
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number") return value;
+  return value.startsWith("0x") || value.startsWith("0X") ? Number.parseInt(value, 16) : Number(value);
+}
+
+function toViemTxType(type: number | string | undefined): TxTypeName | undefined {
+  if (type === undefined) return undefined;
+  if (type === "legacy" || type === "eip2930" || type === "eip1559" || type === "eip4844" || type === "eip7702") return type;
+  const value = typeof type === "number" ? type : Number.parseInt(type, type.startsWith("0x") ? 16 : 10);
+  switch (value) {
+    case 0:
+      return "legacy";
+    case 1:
+      return "eip2930";
+    case 2:
+      return "eip1559";
+    case 3:
+      return "eip4844";
+    case 4:
+      return "eip7702";
+    default:
+      throw rpcError("transaction type is not supported", -32602);
+  }
+}
+
+function isEvmChain(chain: CustomChainConfig): boolean {
+  return chain.chainNamespace === CHAIN_NAMESPACES.EIP155;
 }
 
 function toViemChain(chain: CustomChainConfig): Chain {
@@ -142,7 +185,8 @@ export class EvmSignerProvider extends SafeEventEmitter<EvmProviderEvents> imple
     this.signer = signer;
     this.privateKey = privateKey;
     this.chain = options.currentChain;
-    this.chains = [...options.chains];
+    // Switch targets stay on EIP-155. A Solana chain can reuse the same hex id.
+    this.chains = options.chains.filter(isEvmChain);
     this.keyExportEnabled = options.keyExportEnabled ?? false;
     const clients = this.createClients(options.currentChain);
     this.publicClient = clients.publicClient;
@@ -266,18 +310,33 @@ export class EvmSignerProvider extends SafeEventEmitter<EvmProviderEvents> imple
   }
 
   private txParams(tx: TxRequest): Record<string, unknown> {
+    const activeChainId = Number.parseInt(this.chain.chainId, 16);
+    if (tx.chainId !== undefined && toChainNumber(tx.chainId) !== activeChainId) {
+      throw rpcError("transaction chainId does not match the active chain", -32602);
+    }
+    if (tx.blobs && !tx.blobVersionedHashes) {
+      throw rpcError("blob transactions require blobVersionedHashes", -32602);
+    }
     const fields: Record<string, unknown> = {
-      chainId: Number.parseInt(this.chain.chainId, 16),
+      chainId: activeChainId,
     };
+    const data = tx.data ?? tx.input;
+    if (data) fields.data = data;
     if (tx.to) fields.to = tx.to;
-    if (tx.data) fields.data = tx.data;
     if (tx.value !== undefined) fields.value = asBigInt(tx.value);
     const gas = asBigInt(tx.gas ?? tx.gasLimit);
     if (gas !== undefined) fields.gas = gas;
     if (tx.nonce !== undefined) fields.nonce = Number(tx.nonce);
     if (tx.maxFeePerGas !== undefined) fields.maxFeePerGas = asBigInt(tx.maxFeePerGas);
     if (tx.maxPriorityFeePerGas !== undefined) fields.maxPriorityFeePerGas = asBigInt(tx.maxPriorityFeePerGas);
+    if (tx.maxFeePerBlobGas !== undefined) fields.maxFeePerBlobGas = asBigInt(tx.maxFeePerBlobGas);
     if (tx.gasPrice !== undefined && tx.maxFeePerGas === undefined) fields.gasPrice = asBigInt(tx.gasPrice);
+    if (tx.accessList) fields.accessList = tx.accessList;
+    if (tx.authorizationList) fields.authorizationList = tx.authorizationList;
+    if (tx.blobVersionedHashes) fields.blobVersionedHashes = tx.blobVersionedHashes;
+    if (tx.sidecars) fields.sidecars = tx.sidecars;
+    const type = toViemTxType(tx.type);
+    if (type) fields.type = type;
     return fields;
   }
 
@@ -292,7 +351,13 @@ export class EvmSignerProvider extends SafeEventEmitter<EvmProviderEvents> imple
 
   private async signTransaction(raw: unknown): Promise<Hex> {
     const tx = this.readTx(raw);
-    return this.signer.signTransaction(this.txParams(tx) as TransactionSerializable);
+    const request = this.txParams(tx);
+    // viem serializes a missing nonce, gas, or fee as zero. Fill those from the chain first.
+    const prepared = await this.walletClient.prepareTransactionRequest({
+      account: this.signer,
+      ...request,
+    } as never);
+    return this.signer.signTransaction(prepared as TransactionSerializable);
   }
 
   private readTx(raw: unknown): TxRequest {
