@@ -23,28 +23,32 @@ export default class KeyStoreAdapter implements IStorageAdapter {
   }
 
   set(key: string, value: string): Promise<void> {
-    const write: Promise<void> = this.keyStore.set(this.getStorageKey(key), value).finally(() => this.pendingWrites.delete(write));
-    this.pendingWrites.add(write);
-    return write;
+    return this.track(this.pendingWrites, this.keyStore.set(this.getStorageKey(key), value));
   }
 
   // The auth manager's Promise.all can reject before its sibling writes finish.
-  async drainWrites(): Promise<void> {
-    while (this.pendingWrites.size > 0) {
-      await Promise.allSettled(this.pendingWrites);
-    }
+  drainWrites(): Promise<void> {
+    return this.drain(this.pendingWrites);
   }
 
   remove(key: string): Promise<void> {
-    const removal: Promise<void> = this.removeNativeKey(this.getStorageKey(key)).finally(() => this.pendingRemovals.delete(removal));
-    this.pendingRemovals.add(removal);
-    return removal;
+    return this.track(this.pendingRemovals, this.removeNativeKey(this.getStorageKey(key)));
   }
 
   // The auth manager's Promise.all can reject before its other deletes finish.
-  async drainRemovals(): Promise<void> {
-    while (this.pendingRemovals.size > 0) {
-      await Promise.allSettled(this.pendingRemovals);
+  drainRemovals(): Promise<void> {
+    return this.drain(this.pendingRemovals);
+  }
+
+  private track(pending: Set<Promise<void>>, operation: Promise<void>): Promise<void> {
+    const tracked: Promise<void> = operation.finally(() => pending.delete(tracked));
+    pending.add(tracked);
+    return tracked;
+  }
+
+  private async drain(pending: Set<Promise<void>>): Promise<void> {
+    while (pending.size > 0) {
+      await Promise.allSettled(pending);
     }
   }
 

@@ -124,6 +124,8 @@ class Web3Auth implements IWeb3Auth {
   // Track the SDK authorization through its binding check, not just token rotation.
   private pendingAuthorization?: Promise<SessionAuthorization>;
 
+  private failedAuthorization?: Exclude<SessionAuthorization, { status: "authorized" }>;
+
   private pendingCleanup?: Promise<boolean>;
 
   private readonly pendingSessionWork = new Set<Promise<unknown>>();
@@ -226,7 +228,7 @@ class Web3Auth implements IWeb3Auth {
   }
 
   get connected(): boolean {
-    return Boolean(this.currentSessionId);
+    return Boolean(this.currentSessionId && this._connection);
   }
 
   get connection(): Connection | null {
@@ -364,16 +366,19 @@ class Web3Auth implements IWeb3Auth {
       this.analytics.setGlobalProperties({ team_id: this.projectConfig.teamId });
 
       // A previous cleanup may have been interrupted before an existing handle was erased.
+      const finishInitCleanup = (beforeErase?: () => Promise<void>) =>
+        this.finishLocalSessionCleanup({ duringInit: true, beforeErase }).catch((e) => {
+          // Remain disconnected; either login path or explicit logout can retry the erase.
+          log.error("Error clearing local session during init: ", e);
+        });
       const checkpoint = await this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING);
+      let hasMalformedSessionHandle = false;
       if (checkpoint) {
         if (checkpoint.startsWith(CHECKPOINT_SHARE_PREFIX)) {
           const alias = checkpoint.slice(CHECKPOINT_SHARE_PREFIX.length);
           if (this.isShareAlias(alias)) this.outgoingShareAlias = alias;
         }
-        await this.finishLocalSessionCleanup({ duringInit: true }).catch((e) => {
-          // Remain disconnected; either login path or explicit logout can retry the erase.
-          log.error("Error resuming local session cleanup: ", e);
-        });
+        await finishInitCleanup();
       } else if (await this.checkIsSFAFromStorage()) {
         const sessionId = await this.storageAdapter.get(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
         if (isSessionHandle(sessionId)) {
@@ -381,14 +386,19 @@ class Web3Auth implements IWeb3Auth {
           this.sfaSessionManager.setSessionId(add0x(sessionId));
           this.activeSessionBackend = "sfa";
           this.currentSessionId = sessionId;
+        } else if (sessionId !== null) {
+          hasMalformedSessionHandle = true;
         }
       } else {
         const sessionId = await this.storageAdapter.get(this.citadelStorageAlias(STORAGE_KEYS.SESSION_ID));
         if (isSessionHandle(sessionId)) {
           this.activeSessionBackend = "citadel";
           this.currentSessionId = sessionId;
+        } else if (sessionId !== null) {
+          hasMalformedSessionHandle = true;
         }
       }
+      if (hasMalformedSessionHandle) await finishInitCleanup();
       if (this.currentSessionId) {
         const generation = this.sessionGeneration;
         const result = await this.getPendingAuthorization();
@@ -402,10 +412,9 @@ class Web3Auth implements IWeb3Auth {
             });
           } else {
             if ("tokenReadError" in result) throw result.tokenReadError;
-            await this.finishLocalSessionCleanup({
-              duringInit: true,
-              beforeErase: result.status === "unavailable" ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined,
-            });
+            await finishInitCleanup(
+              result.status === "unavailable" ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined
+            );
           }
         }
       }
@@ -835,7 +844,7 @@ class Web3Auth implements IWeb3Auth {
 
   public async refreshSession(): Promise<void> {
     if (this.pendingCleanup || this.localCleanupRequired) {
-      await this.runSessionCleanup();
+      await this.runSessionCleanup(false);
       throw LoginError.userNotLoggedIn();
     }
     const result = await this.getPendingAuthorization();
@@ -844,14 +853,7 @@ class Web3Auth implements IWeb3Auth {
       if ("tokenReadError" in result) throw result.tokenReadError;
       this.sessionGeneration += 1;
     }
-    await this.runSessionCleanup(async () => {
-      const canRevoke =
-        result.status === "unavailable" && (await this.readCleanupEvidence(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING, this.cleanupStorage)) === null;
-      await this.finishLocalSessionCleanup({
-        beforeErase: canRevoke ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined,
-      });
-      return true;
-    });
+    await this.runSessionCleanup(false);
     throw LoginError.userNotLoggedIn();
   }
 
@@ -1173,22 +1175,26 @@ class Web3Auth implements IWeb3Auth {
 
   private readonly onProviderChainChanged = (chainId: string) => this.setCurrentChain(chainId);
 
-  private runSessionCleanup(cleanup = () => this.cleanupSessionIfNeeded()): Promise<boolean> {
+  private runSessionCleanup(trackAnalytics = true): Promise<boolean> {
     this.pendingCleanup ??= this.drainSessionWork()
-      .then(cleanup)
+      .then(() => this.cleanupSessionIfNeeded(trackAnalytics))
       .finally(() => {
         this.pendingCleanup = undefined;
       });
     return this.pendingCleanup;
   }
 
-  private async cleanupSessionIfNeeded(): Promise<boolean> {
-    const active = this.connected;
-    if (!active && !this.localCleanupRequired && !(await this.hasSessionResidue())) return false;
+  private async cleanupSessionIfNeeded(trackAnalytics: boolean): Promise<boolean> {
+    const active = Boolean(this.currentSessionId);
+    if (!active && !this.localCleanupRequired && !(await this.hasSessionResidue())) {
+      this.failedAuthorization = undefined;
+      return false;
+    }
 
-    this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_STARTED });
+    if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_STARTED });
     try {
-      const authorization = await this.pendingAuthorization;
+      const authorization = (await this.pendingAuthorization) ?? this.failedAuthorization;
+      this.failedAuthorization = undefined;
       const unavailable = authorization?.status === "unavailable" ? authorization : undefined;
       // A retry after an interrupted (possibly unbound) cleanup is local-only.
       const canRevoke =
@@ -1198,10 +1204,10 @@ class Web3Auth implements IWeb3Auth {
       await this.finishLocalSessionCleanup({
         beforeErase: canRevoke ? () => this.revokeSessionCredentials(active && !unavailable, unavailable?.citadelBeforeAuthorize) : undefined,
       });
-      this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_COMPLETED });
+      if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_COMPLETED });
       return true;
     } catch (e) {
-      this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_FAILED, properties: getErrorAnalyticsProperties(e) });
+      if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_FAILED, properties: getErrorAnalyticsProperties(e) });
       throw e;
     }
   }
@@ -1376,11 +1382,12 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private clearLocalSessionState(): void {
-    const hadConnection = this._connection !== null;
+    const wasConnected = this.connected;
     const oldProvider = this.commonJRPCProvider;
     const currentChainId = this.currentChainId;
     this.currentSessionId = null;
     this.activeSessionBackend = undefined;
+    this.failedAuthorization = undefined;
     this._connection = null;
     this.updateState({ currentChainId });
     this.commonJRPCProvider = undefined;
@@ -1389,7 +1396,7 @@ class Web3Auth implements IWeb3Auth {
 
     // Detach only the SDK's own listener; integrations own their listeners.
     oldProvider?.removeListener("chainChanged", this.onProviderChainChanged);
-    if (hadConnection) this.emit("disconnected");
+    if (wasConnected) this.emit("disconnected");
   }
 
   /**
@@ -1843,7 +1850,12 @@ class Web3Auth implements IWeb3Auth {
 
   private async refreshSessionData(): Promise<SessionAuthorization> {
     const result = await this.authorizeSession();
-    if (result.status !== "authorized" || this.pendingCleanup) return result;
+    if (result.status !== "authorized") {
+      this.failedAuthorization = result;
+      return result;
+    }
+    this.failedAuthorization = undefined;
+    if (this.pendingCleanup) return result;
     try {
       await this.applyAuthorizedSessionData(result.data);
       return result;

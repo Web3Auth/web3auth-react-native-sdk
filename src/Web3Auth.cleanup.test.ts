@@ -529,6 +529,7 @@ describe("attributed remote session cleanup", () => {
     });
     const init = sdk.init();
     await started.promise;
+    expect(sdk.connected).toBe(false);
     const failedKey = nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID);
     if (eraseFails) eraseFailures.add(failedKey);
     const logout = sdk.logout();
@@ -626,6 +627,72 @@ describe("attributed remote session cleanup", () => {
       "https://citadel.invalid/v1/auth/logout",
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer callback-access" }) })
     );
+    expect(values).toEqual(sentinels);
+  });
+
+  it.each(["sfa", "citadel"])("clears a malformed stored %s session handle locally during init", async (backend) => {
+    const http = useRealCitadelLogout();
+    const { newSdk, values, sentinels } = fixture();
+    values.set(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID), clientId);
+    if (backend === "sfa") {
+      values.set(nativeKey(SESSION_STORAGE_KEYS.IS_SFA), "true");
+      values.set(nativeKey(SESSION_STORAGE_KEYS.SFA_SESSION_ID), "not-hex");
+    } else {
+      seedCitadel(values);
+      values.set(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)), "not-hex");
+    }
+    const sdk = newSdk();
+    await sdk.init();
+    expect(sdk.ready).toBe(true);
+    expect(sdk.connected).toBe(false);
+    expect(sdk.connection).toBeNull();
+    expect(StorageManager.prototype.invalidateSession).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+    expect(values).toEqual(sentinels);
+  });
+
+  it.each(["unbound", "unavailable"] as const)("preserves failed refresh %s rule when logout drains session work first", async (outcome) => {
+    const http = useRealCitadelLogout();
+    mockHostedUser("");
+    const { newSdk, values, sentinels, writeDelays, writing } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    const shareKey = nativeKey("individual");
+    const delayedWrite = deferred();
+    writeDelays.set(shareKey, delayedWrite.promise);
+    const login = sdk.connectTo(hosted()).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledWith(shareKey));
+
+    const authorizeStarted = deferred();
+    const releaseAuthorize = deferred();
+    vi.mocked(AuthSessionManager.prototype.authorize).mockImplementationOnce(async () => {
+      authorizeStarted.resolve();
+      await releaseAuthorize.promise;
+      if (outcome === "unbound") return { privKey: "stub", web3AuthClientId: "other-project" };
+      values.delete(nativeKey(sessionKeyAlias(STORAGE_KEYS.ACCESS_TOKEN)));
+      values.delete(nativeKey(sessionKeyAlias(STORAGE_KEYS.REFRESH_TOKEN)));
+      return null;
+    });
+
+    const refresh = sdk.refreshSession().catch((error: unknown) => error);
+    await authorizeStarted.promise;
+    const logout = sdk.logout();
+    releaseAuthorize.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    delayedWrite.resolve();
+    await Promise.all([login, refresh, logout]);
+
+    if (outcome === "unbound") {
+      expect(http).not.toHaveBeenCalled();
+    } else {
+      expect(http).toHaveBeenCalledExactlyOnceWith(
+        "https://citadel.invalid/v1/auth/logout",
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "Bearer mock-access" }),
+          body: '{"refresh_token":"mock-refresh"}',
+        })
+      );
+    }
     expect(values).toEqual(sentinels);
   });
 });
@@ -1367,7 +1434,7 @@ describe("scoped local session cleanup", () => {
     expect(disconnected).toHaveBeenCalledTimes(1);
   });
 
-  it("retries failed init cleanup explicitly without an in-memory session", async () => {
+  it("keeps startup ready and retries failed init cleanup without an in-memory session", async () => {
     const { newSdk, values, sentinels, eraseFailures } = fixture();
     values.set(nativeKey(SESSION_STORAGE_KEYS.IS_SFA), "true");
     values.set(nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID), clientId);
@@ -1375,9 +1442,11 @@ describe("scoped local session cleanup", () => {
     values.set(failedKey, sessionId);
     eraseFailures.add(failedKey);
     const sdk = newSdk();
-    await expect(sdk.init()).rejects.toThrow(/removing value/i);
+    await expect(sdk.init()).resolves.toBeUndefined();
+    expect(sdk.ready).toBe(true);
     expect(sdk.connection).toBeNull();
     expect(sdk.connected).toBe(false);
+    await expect(sdk.connectTo(hosted())).rejects.toThrow(/removing value/i);
     eraseFailures.delete(failedKey);
     await expect(sdk.logout()).resolves.toBeUndefined();
     expect(values).toEqual(sentinels);
