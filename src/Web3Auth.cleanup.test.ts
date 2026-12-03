@@ -159,7 +159,12 @@ function fixture(verifier = "individual") {
 function mockHostedUser(groupedAuthConnectionId = "") {
   vi.spyOn(AuthSessionManager.prototype, "authorize").mockResolvedValue({
     privKey: "mock-key",
-    userInfo: { authConnection: AUTH_CONNECTION.CUSTOM, authConnectionId: "individual", groupedAuthConnectionId, dappShare: "mock-share" } as AuthUserInfo,
+    userInfo: {
+      authConnection: AUTH_CONNECTION.CUSTOM,
+      authConnectionId: "individual",
+      groupedAuthConnectionId,
+      dappShare: "mock-share",
+    } as AuthUserInfo,
   });
 }
 
