@@ -392,13 +392,13 @@ class Web3Auth implements IWeb3Auth {
       if (this.currentSessionId) {
         const generation = this.sessionGeneration;
         const result = await this.getPendingAuthorization();
-        if (generation === this.sessionGeneration && !this.pendingCleanup) {
+        if (this.isCurrentSessionGeneration(generation) && !this.pendingCleanup) {
           if (result.status === "authorized") {
             const finalPrivKey = this.getFinalPrivKey();
             if (!finalPrivKey) return;
             await this.runTrackedSessionWork(generation, async () => {
               const wallet = await this.getWallet(finalPrivKey);
-              if (generation === this.sessionGeneration) this._connection = wallet;
+              if (this.isCurrentSessionGeneration(generation)) this._connection = wallet;
             });
           } else {
             if ("tokenReadError" in result) throw result.tokenReadError;
@@ -1201,8 +1201,12 @@ class Web3Auth implements IWeb3Auth {
     }
   }
 
+  private isCurrentSessionGeneration(generation: number): boolean {
+    return generation === this.sessionGeneration;
+  }
+
   private assertNotLoggedOut(generation: number): void {
-    if (generation !== this.sessionGeneration) throw LoginError.userNotLoggedIn();
+    if (!this.isCurrentSessionGeneration(generation)) throw LoginError.userNotLoggedIn();
   }
 
   private runTrackedSessionWork(generation: number, work: () => Promise<void>): Promise<void> {
@@ -1421,6 +1425,14 @@ class Web3Auth implements IWeb3Auth {
     const manager = this.sfaSessionManager!;
     manager.setSessionId(add0x(sessionId));
     await manager.createSession(authSessionData);
+    if (!this.isCurrentSessionGeneration(generation)) {
+      try {
+        await manager.invalidateSession();
+      } catch (e) {
+        log.error("Error revoking superseded SFA session: ", e);
+      }
+      throw LoginError.userNotLoggedIn();
+    }
     await this.runTrackedSessionWork(generation, async () => {
       await Promise.all([
         this.storageAdapter.set(SESSION_STORAGE_KEYS.SFA_SESSION_ID, sessionId),

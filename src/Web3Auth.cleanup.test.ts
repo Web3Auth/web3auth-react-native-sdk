@@ -955,6 +955,34 @@ describe("scoped local session cleanup", () => {
     expect(outcome[0].status).toBe("rejected");
   });
 
+  it("revokes only the late SFA session after a newer login completes", async () => {
+    const { newSdk, values } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    const started = deferred();
+    const release = deferred();
+    const create = vi.mocked(StorageManager.prototype.createSession).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return sessionId;
+    });
+    const earlier = sdk.connectTo(sfa);
+    await started.promise;
+    const current = await sdk.connectTo(sfa);
+    const handleKey = nativeKey(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
+    const currentHandle = values.get(handleKey);
+    release.resolve();
+
+    await expect(earlier).rejects.toThrow(/not logged in/i);
+    const invalidate = vi.mocked(StorageManager.prototype.invalidateSession);
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(invalidate.mock.contexts[0]).toBe(create.mock.contexts[0]);
+    expect(create.mock.contexts[0]).not.toBe(create.mock.contexts[1]);
+    expect(currentHandle).toBeTruthy();
+    expect(values.get(handleKey)).toBe(currentHandle);
+    expect(sdk.connection).toBe(current);
+  });
+
   it("ignores a hosted browser result that arrives after logout", async () => {
     const { newSdk, browser, values, sentinels } = fixture();
     const sdk = newSdk();
