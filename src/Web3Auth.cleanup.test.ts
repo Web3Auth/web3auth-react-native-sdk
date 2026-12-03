@@ -1052,6 +1052,40 @@ describe("scoped local session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
+  it.each(["revocation", "handle removal"])("restores hosted credentials after interruption at SFA %s", async (cut) => {
+    const { newSdk, values } = fixture();
+    const restart = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(sfa);
+    // Only the pre-upgrade SFA authorization succeeds; the revoked session cannot be restored.
+    vi.mocked(StorageManager.prototype.authorizeSession).mockResolvedValueOnce({
+      web3AuthClientId: clientId,
+      userInfo: { isMfaEnabled: false, authConnection: AUTH_CONNECTION.CUSTOM },
+    });
+    const snapshot = () => values.forEach((value, key) => restart.values.set(key, value));
+    if (cut === "revocation") {
+      vi.mocked(StorageManager.prototype.invalidateSession).mockImplementationOnce(async () => {
+        snapshot();
+        return true;
+      });
+    } else {
+      const remove = values.delete.bind(values);
+      vi.spyOn(values, "delete").mockImplementation((key) => {
+        const removed = remove(key);
+        if (key === nativeKey(SESSION_STORAGE_KEYS.SFA_SESSION_ID)) snapshot();
+        return removed;
+      });
+    }
+    await sdk.enableMFA();
+
+    const restarted = restart.newSdk();
+    await restarted.init();
+    expect(restarted.connected).toBe(true);
+    expect(restarted.accessToken).toBe("mock-access");
+    expect(StorageManager.prototype.authorizeSession).toHaveBeenCalledOnce();
+  });
+
   it("leaves the SFA session intact when MFA management returns without a session", async () => {
     const { newSdk, browser, values } = fixture();
     const sdk = newSdk();
