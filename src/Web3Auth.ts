@@ -834,6 +834,7 @@ class Web3Auth implements IWeb3Auth {
     });
     const result = await this.pendingAuthorization;
     if (result.status === "authorized" && !this.pendingCleanup) return;
+    if (!this.pendingCleanup) this.sessionGeneration += 1;
     await this.runSessionCleanup(async () => {
       const canRevoke =
         result.status === "unavailable" && (await this.readCleanupEvidence(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING, this.cleanupStorage)) === null;

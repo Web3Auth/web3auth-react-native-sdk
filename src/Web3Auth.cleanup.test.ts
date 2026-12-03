@@ -1020,6 +1020,33 @@ describe("scoped local session cleanup", () => {
     expect(values.has(nativeKey(SESSION_STORAGE_KEYS.SFA_SESSION_ID))).toBe(true);
   });
 
+  it("discards an MFA result that arrives after failed-refresh cleanup", async () => {
+    const { newSdk, browser, values, sentinels } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(hosted());
+
+    const opened = deferred();
+    const release = deferred();
+    const success = browser.openAuthSessionAsync.getMockImplementation()!;
+    browser.openAuthSessionAsync.mockImplementationOnce(async (url) => {
+      opened.resolve();
+      await release.promise;
+      return success(url);
+    });
+    const mfa = sdk.enableMFA();
+    await opened.promise;
+    vi.mocked(AuthSessionManager.prototype.authorize).mockResolvedValueOnce(null);
+    await expect(sdk.refreshSession()).rejects.toThrow(/not logged in/i);
+    expect(sdk.connected).toBe(false);
+    expect(values).toEqual(sentinels);
+
+    release.resolve();
+    await expect(mfa).rejects.toThrow(/not logged in/i);
+    expect(sdk.connected).toBe(false);
+    expect(values).toEqual(sentinels);
+  });
+
   it("does not start login while failed-refresh cleanup is still rebuilding the provider", async () => {
     const { newSdk, browser } = fixture();
     const sdk = newSdk();
