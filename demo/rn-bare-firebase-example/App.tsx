@@ -1,9 +1,9 @@
-import firebaseAuth from "@react-native-firebase/auth";
-import * as WebBrowser from "@toruslabs/react-native-web-browser";
+import { getAuth, signInAnonymously } from "@react-native-firebase/auth";
 import Web3Auth, { AUTH_CONNECTION, BUILD_ENV, type Connection, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
+import * as SecureStore from "expo-secure-store";
+import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Text, View } from "react-native";
-import EncryptedStorage from "react-native-encrypted-storage";
 import { createPublicClient, createWalletClient, custom, formatEther } from "viem";
 
 const scheme = "web3authrnbarefirebase"; // Or your desired app redirection scheme
@@ -12,7 +12,7 @@ const clientId = "BPi5PB_UiIZ-cPz1GtV5i1I2iOSOHuimiXBI0e-Oe_u6X3oVAbCiAZOTEBtTXw
 
 async function signInWithEmailPassword() {
   try {
-    const res = await firebaseAuth().signInAnonymously();
+    const res = await signInAnonymously(getAuth());
     return res;
   } catch (error) {
     console.error(error);
@@ -27,12 +27,11 @@ export default function App() {
 
   useEffect(() => {
     const init = async () => {
-      const web3auth = new Web3Auth(WebBrowser, EncryptedStorage, {
+      const web3auth = new Web3Auth(WebBrowser, SecureStore, {
         clientId,
         redirectUrl,
         // buildEnv: BUILD_ENV.DEVELOPMENT,
         network: WEB3AUTH_NETWORK.SAPPHIRE_MAINNET, // or other networks
-        privateKeyProvider,
         // authConnectionConfig: [
         //   {
         //     name: "Web3Auth-Auth0-JWT",

@@ -1,4 +1,7 @@
 {
-  "expo.jsEngine": "jsc",
-  "EX_DEV_CLIENT_NETWORK_INSPECTOR": "true"
+  "expo.jsEngine": "hermes",
+  "EX_DEV_CLIENT_NETWORK_INSPECTOR": "true",
+  "expo.inlineModules.watchedDirectories": "[]",
+  "expo.inlineModules.xcodeProjectTargets": "{\"mainTarget\":\"web3authexpoexample\",\"targets\":[]}",
+  "ios.deploymentTarget": "16.4"
 }

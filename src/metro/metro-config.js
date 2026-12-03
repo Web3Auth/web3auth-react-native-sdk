@@ -71,6 +71,7 @@ function withWeb3Auth(userConfig, options = {}) {
     fs: require.resolve("empty-module"),
     net: require.resolve("empty-module"),
     tls: require.resolve("empty-module"),
+    querystring: require.resolve("empty-module"),
 
     // Polyfilled modules
     crypto: cryptoBrowserifyPath,

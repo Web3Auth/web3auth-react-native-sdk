@@ -1,5 +1,4 @@
-import firebaseAuth from '@react-native-firebase/auth';
-import * as WebBrowser from '@toruslabs/react-native-web-browser';
+import { getAuth, getIdToken, signInAnonymously } from '@react-native-firebase/auth';
 import {
   AUTH_CONNECTION,
   useEnableMFA,
@@ -13,16 +12,17 @@ import {
   useWeb3AuthUser,
   Web3AuthProvider,
 } from '@web3auth/react-native-sdk';
+import * as SecureStore from 'expo-secure-store';
+import * as WebBrowser from 'expo-web-browser';
 import React, { useState } from 'react';
 import { Button, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
-import EncryptedStorage from 'react-native-encrypted-storage';
 import { createPublicClient, createWalletClient, custom, formatEther } from 'viem';
 
 import web3AuthContextConfig from './web3authConfig';
 
 async function signInWithFirebase() {
   try {
-    const res = await firebaseAuth().signInAnonymously();
+    const res = await signInAnonymously(getAuth());
     return res;
   } catch (error) {
     console.error(error);
@@ -51,7 +51,7 @@ function HomeScreen() {
     try {
       const loginRes = await signInWithFirebase();
       uiConsole('Firebase login success', loginRes?.user?.uid);
-      const idToken = await loginRes?.user.getIdToken(true);
+      const idToken = loginRes ? await getIdToken(loginRes.user, true) : undefined;
       uiConsole('idToken obtained');
 
       await connectTo({
@@ -157,7 +157,7 @@ export default function App() {
     // IMP START - Setup Web3Auth Provider
     <Web3AuthProvider
       webBrowser={WebBrowser}
-      storage={EncryptedStorage}
+      storage={SecureStore}
       config={web3AuthContextConfig}>
       <HomeScreen />
     </Web3AuthProvider>
