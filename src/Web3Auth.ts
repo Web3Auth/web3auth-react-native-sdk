@@ -753,7 +753,6 @@ class Web3Auth implements IWeb3Auth {
       if (error) {
         throw LoginError.loginFailed(error);
       }
-      this.assertNotLoggedOut(generation);
       if (sessionId) {
         await this.setCitadelTokens(generation, {
           sessionId: add0x(sessionId),
@@ -764,6 +763,8 @@ class Web3Auth implements IWeb3Auth {
         this.assertNotLoggedOut(generation);
         this.currentSessionId = sessionId;
         await this.refreshSession();
+      } else if (!this.isCurrentSessionGeneration(generation)) {
+        await this.rejectSupersededCitadelCallback({ accessToken, refreshToken });
       }
 
       this.analytics.track({
@@ -1277,17 +1278,20 @@ class Web3Auth implements IWeb3Auth {
       if (canUseActiveManager && (hasStoredCredential || this.options.accessTokenProvider)) {
         // The active manager retains its logout/refresh ordering and the supported app callback.
         await this.sessionManager.logout();
-      } else if (hasStoredCredential) {
-        // Give the logout-only manager just the scoped snapshot. Its deletes are in memory;
-        // only the SDK cleanup owns the native aliases, and no callback token can leak in.
-        const storage = new MemoryStorage();
-        if (accessToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.ACCESS_TOKEN), accessToken);
-        if (refreshToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.REFRESH_TOKEN), refreshToken);
-        await this.createSessionManager(storage).logout();
+      } else {
+        await this.revokeCitadelSnapshot({ accessToken, refreshToken });
       }
     } catch (e) {
       log.error("Error during Citadel session logout: ", e);
     }
+  }
+
+  private async revokeCitadelSnapshot({ accessToken, refreshToken }: CitadelCredentials): Promise<void> {
+    if (!accessToken?.trim() && !refreshToken?.trim()) return;
+    const storage = new MemoryStorage();
+    if (accessToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.ACCESS_TOKEN), accessToken);
+    if (refreshToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.REFRESH_TOKEN), refreshToken);
+    await this.createSessionManager(storage).logout();
   }
 
   private emit(event: "connected" | "disconnected"): void {
@@ -1564,10 +1568,27 @@ class Web3Auth implements IWeb3Auth {
     await this.syncSessionTokensToState();
   }
 
+  private async rejectSupersededCitadelCallback(tokens: CitadelCredentials & { sessionId?: Hex }): Promise<never> {
+    const matchesCurrent =
+      this.activeSessionBackend === "citadel" &&
+      ((tokens.sessionId && this.currentSessionId && tokens.sessionId === add0x(this.currentSessionId)) ||
+        (tokens.accessToken && tokens.accessToken === this.state.accessToken) ||
+        (tokens.refreshToken && tokens.refreshToken === this.state.refreshToken));
+    if (!matchesCurrent) {
+      try {
+        await this.revokeCitadelSnapshot(tokens);
+      } catch (e) {
+        log.error("Error revoking superseded Citadel session: ", e);
+      }
+    }
+    throw LoginError.userNotLoggedIn();
+  }
+
   private async setCitadelTokens(
     generation: number,
     tokens: { sessionId: Hex; accessToken: string; refreshToken: string; idToken: string }
   ): Promise<void> {
+    if (!this.isCurrentSessionGeneration(generation)) return this.rejectSupersededCitadelCallback(tokens);
     const replacingSfa = this.activeSessionBackend === "sfa";
     if (replacingSfa && !tokens.accessToken && !tokens.refreshToken) {
       throw LoginError.loginFailed("Hosted session credentials are missing");

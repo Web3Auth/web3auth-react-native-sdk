@@ -156,13 +156,14 @@ function fixture(verifier = "individual") {
   return { newSdk, browser, values, sentinels, eraseFailures, readFailures, delays, writeFailures, writeDelays, writing, removing, missing };
 }
 
-function mockHostedUser(groupedAuthConnectionId = "") {
+function mockHostedUser(groupedAuthConnectionId = "", isMfaEnabled = false) {
   vi.spyOn(AuthSessionManager.prototype, "authorize").mockResolvedValue({
     privKey: "mock-key",
     userInfo: {
       authConnection: AUTH_CONNECTION.CUSTOM,
       authConnectionId: "individual",
       groupedAuthConnectionId,
+      isMfaEnabled,
       dappShare: "mock-share",
     } as AuthUserInfo,
   });
@@ -945,28 +946,48 @@ describe("scoped local session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
-  it.each(["login", "MFA"])("keeps the new account's credentials when an earlier %s callback returns", async (flow) => {
+  it.each([
+    ["login", "distinct"],
+    ["enableMFA", "distinct"],
+    ["manageMFA", "distinct"],
+    ["manageMFA", "no handle"],
+    ["login", "shared refresh"],
+    ["login", "shared handle"],
+  ] as const)("revokes only superseded credentials after an account switch: %s, %s", async (flow, credentials) => {
     const { newSdk, browser, values } = fixture();
     const sdk = newSdk();
     await sdk.init();
-    if (flow === "MFA") await sdk.connectTo(hosted());
+    if (flow === "manageMFA") mockHostedUser("", true);
+    if (flow !== "login") await sdk.connectTo(hosted());
     const opened = deferred();
     const release = deferred();
     browser.openAuthSessionAsync.mockImplementationOnce(async () => {
       opened.resolve();
       await release.promise;
-      return { type: "success", url: `${redirectUrl}#sessionId=0x${"34".repeat(32)}&accessToken=old-access&refreshToken=old-refresh&idToken=old-id` };
+      const handle = credentials === "shared handle" ? sessionId : `0x${"34".repeat(32)}`;
+      const params = new URLSearchParams({
+        accessToken: "old-access",
+        refreshToken: credentials === "shared refresh" ? "mock-refresh" : "old-refresh",
+      });
+      if (credentials !== "no handle") params.set("sessionId", handle);
+      return { type: "success", url: `${redirectUrl}#${params}` };
     });
-    const earlier = flow === "MFA" ? sdk.enableMFA() : sdk.connectTo(hosted());
+    const earlier = flow === "login" ? sdk.connectTo(hosted()) : sdk[flow]();
     await opened.promise;
     await sdk.connectTo(hosted());
+    vi.mocked(AuthSessionManager.prototype.logout).mockRestore();
     release.resolve();
-    const outcome = await Promise.allSettled([earlier]);
+    await expect(earlier).rejects.toThrow(/not logged in/i);
+    if (credentials.startsWith("shared")) expect(fetch).not.toHaveBeenCalled();
+    else
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        "https://citadel.invalid/v1/auth/logout",
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer old-access" }), body: '{"refresh_token":"old-refresh"}' })
+      );
     expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.SESSION_ID)))).toBe(sessionId);
     expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.ACCESS_TOKEN)))).toBe("mock-access");
     expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.REFRESH_TOKEN)))).toBe("mock-refresh");
     expect(values.get(nativeKey(sessionKeyAlias(STORAGE_KEYS.ID_TOKEN)))).toBe("mock-id");
-    expect(outcome[0].status).toBe("rejected");
   });
 
   it("revokes only the late SFA session after a newer login completes", async () => {
