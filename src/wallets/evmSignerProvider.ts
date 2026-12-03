@@ -122,7 +122,7 @@ function isEvmChain(chain: CustomChainConfig): boolean {
   return chain.chainNamespace === CHAIN_NAMESPACES.EIP155;
 }
 
-function toViemChain(chain: CustomChainConfig): Chain {
+export function toViemChain(chain: CustomChainConfig): Chain {
   return defineChain({
     id: Number.parseInt(chain.chainId, 16),
     name: chain.displayName,

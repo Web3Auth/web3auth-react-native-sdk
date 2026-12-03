@@ -30,6 +30,8 @@ export type WalletResult =
 
 ## Result per namespace
 
+`buildWallet` in `src/wallets/walletResult.ts` builds the provider and signer. It has no side effects. `Web3Auth` binds the common proxy and keeps the internal Solana wallet.
+
 | Namespace | `provider`                                             | `signer`                                                    |
 | --------- | ------------------------------------------------------ | ----------------------------------------------------------- |
 | `eip155`  | Common EIP-1193 proxy (signer provider or AA provider) | viem `WalletClient`, or permissionless `SmartAccountClient` |
@@ -44,7 +46,7 @@ export type WalletResult =
   - `account`: `aaProvider.smartAccount`
   - `client`: `aaProvider.publicClient`
   - `paymaster`: `aaProvider.paymasterClient`, when it exists
-  - `bundlerTransport`: `http(bundlerConfig.url)` from the matching `accountAbstractionConfig.chains` item
+  - `bundlerTransport`: `bundlerConfig.transport`, or `http(bundlerConfig.url)`, from the matching `accountAbstractionConfig.chains` item. The other `bundlerConfig` options pass through.
 - With EIP-7702 (`smartAccountEipStandard === EIP_7702`), the SDK does not wrap account abstraction. `signer` is the viem `WalletClient`.
 - `provider` stays EIP-1193, because wagmi and the account abstraction provider need it. This is the one difference from the Node SDK, which uses `CommonPrivateKeyProvider` for every namespace.
 
@@ -65,7 +67,7 @@ A viem client binds to one chain, so `signer` must change when the chain changes
 1. A caller sends `wallet_switchEthereumChain` through `provider`, for example from wagmi.
 2. The signer provider emits `chainChanged`. The common proxy forwards it to `Web3Auth`.
 3. `Web3Auth` sets the current chain. Then it calls `getWallet` again with the session key for the new chain.
-4. `getWallet` builds a new signer provider, a new account abstraction provider (when configured), and a new `signer`. It points the common proxy at the new provider.
+4. `buildWallet` builds a new signer provider, a new account abstraction provider (when configured), and a new `signer`. It points the common proxy at the new provider.
 5. `Web3Auth` sets `_connection` and emits a new `connectionUpdated` event.
 6. The React context listens to `connectionUpdated` and calls `setConnection(web3Auth.connection)`.
 

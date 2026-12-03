@@ -49,14 +49,7 @@ function createFakeWeb3Auth(provider: FakeProvider | null, connected: boolean) {
     connected,
     setAnalyticsProperties: vi.fn(),
     logout: vi.fn(async () => undefined),
-    connection: provider
-      ? {
-          ethereumProvider: provider,
-          solanaWallet: null as null,
-          connectorName: "auth",
-          connectorNamespace: CHAIN_NAMESPACES.EIP155,
-        }
-      : null,
+    connection: provider ? { chainNamespace: CHAIN_NAMESPACES.EIP155, provider, signer: {} } : null,
   };
 }
 
@@ -124,18 +117,13 @@ describe("WagmiProvider", () => {
     expect(web3Auth.setAnalyticsProperties).toHaveBeenCalledWith({ wagmi_enabled: true });
   });
 
-  it("does not bind when there is no ethereum provider", async () => {
+  it("does not bind a Solana session", async () => {
     const web3Auth = createFakeWeb3Auth(null, true);
     useWeb3AuthMock.mockImplementation((): Partial<IUseWeb3Auth> => ({
       web3Auth: web3Auth as never,
       isInitialized: true,
       isConnected: true,
-      connection: {
-        ethereumProvider: null,
-        solanaWallet: {} as never,
-        connectorName: "auth",
-        connectorNamespace: CHAIN_NAMESPACES.SOLANA,
-      } as never,
+      connection: { chainNamespace: CHAIN_NAMESPACES.SOLANA, provider: new FakeProvider(), signer: {} } as never,
       isInitializing: false,
       initError: null,
       isAuthorized: true,

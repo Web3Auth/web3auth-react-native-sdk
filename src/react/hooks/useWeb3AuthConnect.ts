@@ -1,14 +1,14 @@
 import { useCallback, useState } from "react";
 
 import { InitializationError, Web3authRNError } from "../../errors";
-import { type Connection, SdkLoginParams } from "../../types/interface";
+import { SdkLoginParams, type WalletResult } from "../../types/interface";
 import { useWeb3AuthInner } from "../hooks/useWeb3AuthInner";
 
 export interface IUseWeb3AuthConnect {
   isConnected: boolean;
   loading: boolean;
   error: Web3authRNError | null;
-  connectTo: (params: SdkLoginParams) => Promise<Connection | null>;
+  connectTo: (params: SdkLoginParams) => Promise<WalletResult | null>;
 }
 
 export const useWeb3AuthConnect = (): IUseWeb3AuthConnect => {

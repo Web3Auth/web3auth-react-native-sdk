@@ -15,7 +15,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import React, { useState } from 'react';
 import { Button, Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { createPublicClient, createWalletClient, custom, formatEther } from 'viem';
+import { createPublicClient, custom, formatEther } from 'viem';
 
 import web3AuthContextConfig from './web3authConfig';
 
@@ -38,38 +38,31 @@ function HomeScreen() {
 
   // IMP START - Blockchain Calls
   const getAccounts = async () => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole('provider not set');
+    if (connection?.chainNamespace !== 'eip155' || !connection.signer.account) {
+      uiConsole('signer not set');
       return;
     }
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [address] = await walletClient.getAddresses();
+    const address = connection.signer.account.address;
     uiConsole(address);
   };
 
   const getBalance = async () => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole('provider not set');
+    if (connection?.chainNamespace !== 'eip155' || !connection.signer.account) {
+      uiConsole('signer not set');
       return;
     }
-    const publicClient = createPublicClient({ transport: custom(provider) });
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [address] = await walletClient.getAddresses();
+    const publicClient = createPublicClient({ transport: custom(connection.provider) });
+    const address = connection.signer.account.address;
     const balance = formatEther(await publicClient.getBalance({ address }));
     uiConsole(balance);
   };
 
   const signMessage = async () => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole('provider not set');
+    if (connection?.chainNamespace !== 'eip155' || !connection.signer.account) {
+      uiConsole('signer not set');
       return;
     }
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [account] = await walletClient.getAddresses();
-    uiConsole(await walletClient.signMessage({ account, message: 'Hello Web3Auth!' }));
+    uiConsole(await connection.signer.signMessage({ account: connection.signer.account, message: 'Hello Web3Auth!' }));
   };
   // IMP END - Blockchain Calls
 

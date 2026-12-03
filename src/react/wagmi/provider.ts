@@ -1,13 +1,19 @@
+import { CHAIN_NAMESPACES, WALLET_CONNECTORS } from "@web3auth/no-modal";
 import { createContext, createElement, Fragment, type PropsWithChildren, useContext, useEffect, useMemo, useRef } from "react";
 import type { EIP1193Provider } from "viem";
 import { useConfig as useWagmiConfig, WagmiProvider as WagmiProviderBase } from "wagmi";
 
 import { log } from "../../base/loglevel";
+import type { WalletResult } from "../../types/interface";
 import { useWeb3Auth } from "../hooks/useWeb3Auth";
 import { createWeb3AuthWagmiConfig } from "./config";
 import { defaultWagmiConfig, type DisconnectOrigin } from "./constants";
 import type { WagmiProviderProps } from "./interface";
 import { createWagmiBridgeController, type DisconnectOriginRef } from "./sync";
+
+function evmProviderOf(connection: WalletResult | null): EIP1193Provider | null {
+  return connection?.chainNamespace === CHAIN_NAMESPACES.EIP155 ? (connection.provider as EIP1193Provider) : null;
+}
 
 type WagmiBridgeContextValue = {
   originRef: DisconnectOriginRef;
@@ -51,15 +57,15 @@ function Web3AuthWagmiProvider({ children }: PropsWithChildren) {
     const bridgeContextValue = bridgeContext;
     if (!bridge || !bridgeContextValue) return undefined;
 
-    const ethereumProvider = (connection?.ethereumProvider as EIP1193Provider | null) ?? null;
+    const ethereumProvider = evmProviderOf(connection);
     bridgeContextValue.providerRef.current = ethereumProvider;
-    const shouldBind = Boolean(isConnected && connection && ethereumProvider);
+    const shouldBind = Boolean(isConnected && ethereumProvider);
 
     bridge
       .sync({
         shouldBind,
         provider: ethereumProvider,
-        connectorName: connection?.connectorName ?? null,
+        connectorName: ethereumProvider ? WALLET_CONNECTORS.AUTH : null,
       })
       .catch((error) => {
         log.error("Failed to synchronize Web3Auth session with wagmi", error);
@@ -91,7 +97,7 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
     await web3Auth.logout();
   };
 
-  providerRef.current = (connection?.ethereumProvider as EIP1193Provider | null) ?? null;
+  providerRef.current = evmProviderOf(connection);
 
   const finalConfig = useMemo(() => {
     web3Auth?.setAnalyticsProperties({ wagmi_enabled: true });

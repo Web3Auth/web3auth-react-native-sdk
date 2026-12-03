@@ -228,7 +228,7 @@ When using `Web3AuthProvider`, `integration_type` is set to `"React Hooks"`. Dir
 
 ## 🪝 Wagmi (EVM)
 
-Optional Wagmi 3 integration is available from `@web3auth/react-native-sdk/wagmi`. It derives EIP-155 chains from your Web3Auth config and bridges `connection.ethereumProvider` into Wagmi through a React Native-safe connector (no `window` / injected discovery).
+Optional Wagmi 3 integration is available from `@web3auth/react-native-sdk/wagmi`. It derives EIP-155 chains from your Web3Auth config and bridges the EIP-1193 `connection.provider` into Wagmi through a React Native-safe connector (no `window` / injected discovery).
 
 Install peers:
 
@@ -380,6 +380,38 @@ await web3auth.connectTo({
   authConnection: AUTH_CONNECTION.GOOGLE,
 });
 ```
+
+### Wallet result
+
+`connectTo()`, `web3auth.connection`, and `useWeb3Auth().connection` return a `WalletResult`, the same shape as the Web3Auth Node SDK:
+
+| `chainNamespace` | `provider`                        | `signer`                                                                          |
+| ---------------- | --------------------------------- | --------------------------------------------------------------------------------- |
+| `eip155`         | EIP-1193 provider                 | viem `WalletClient`, or permissionless `SmartAccountClient` with ERC-4337 enabled |
+| `solana`         | Key provider (`private_key` only) | `KeyPairSigner` from `@solana/kit`                                                |
+| other            | Key provider (`private_key` only) | `null`                                                                            |
+
+```ts
+import { createPublicClient, custom } from "viem";
+
+const connection = await web3auth.connectTo({ authConnection: AUTH_CONNECTION.GOOGLE });
+if (connection?.chainNamespace === "eip155" && connection.signer.account) {
+  const { signer, provider } = connection;
+  const signature = await signer.signMessage({ account: signer.account, message: "Hello" });
+  const balance = await createPublicClient({ transport: custom(provider) }).getBalance({ address: signer.account.address });
+}
+```
+
+After an EVM chain switch, the SDK rebuilds `signer` for the new chain. Read `web3auth.connection` again, or listen with `web3auth.on("connectionUpdated", ...)`. React hooks update on their own.
+
+#### Migrate from `Connection`
+
+| Before (`Connection`)                                         | After (`WalletResult`)                                            |
+| ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `createWalletClient({ transport: custom(ethereumProvider) })` | `connection.signer`                                               |
+| `connection.ethereumProvider`                                 | `connection.provider` when `chainNamespace === "eip155"`          |
+| `connection.solanaWallet`                                     | `connection.signer`, or `useSolanaWallet().solanaWallet` in React |
+| `connectorName`, `connectorNamespace`                         | Removed. Use `chainNamespace`.                                    |
 
 ## 🩹 Examples
 

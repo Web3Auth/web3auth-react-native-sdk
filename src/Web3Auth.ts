@@ -17,21 +17,8 @@ import {
   version,
   WEB3AUTH_NETWORK,
 } from "@web3auth/auth";
-import type {
-  AccountAbstractionMultiChainConfig,
-  ChainNamespaceType,
-  Connection,
-  ConnectorNamespaceType,
-  IProvider,
-  SmartAccountsConfig,
-} from "@web3auth/no-modal";
-import {
-  accountAbstractionProvider,
-  CommonJRPCProvider,
-  CONNECTOR_NAMESPACES,
-  SMART_ACCOUNT_WALLET_SCOPE,
-  WALLET_CONNECTORS,
-} from "@web3auth/no-modal";
+import type { AccountAbstractionMultiChainConfig, ChainNamespaceType, SmartAccountsConfig } from "@web3auth/no-modal";
+import { CommonJRPCProvider, SMART_ACCOUNT_WALLET_SCOPE } from "@web3auth/no-modal";
 import deepmerge from "deepmerge";
 import { jwtDecode, JwtPayload } from "jwt-decode";
 import clonedeep from "lodash.clonedeep";
@@ -58,6 +45,8 @@ import {
   State,
   SubVerifierInfo,
   WalletLoginParams,
+  type WalletResult,
+  type Web3AuthEvent,
 } from "./types/interface";
 import { IWebBrowser } from "./types/IWebBrowser";
 import {
@@ -68,7 +57,7 @@ import {
   getHashQueryParams,
   getInitializationTrackData,
 } from "./utils";
-import { createEvmSignerProvider, createNativeSolanaWallet } from "./wallets";
+import { buildWallet, type NativeSolanaWallet } from "./wallets";
 
 // Inlined from @web3auth/no-modal/base/utils to avoid loading the barrel file
 const isHexStrict = (hex: unknown): boolean => (typeof hex === "string" || typeof hex === "number") && /^(-)?0x[0-9a-f]*$/i.test(String(hex));
@@ -78,7 +67,12 @@ const WEB3AUTH_REACT_NATIVE_SOURCE = "web3auth-react-native";
 class Web3Auth implements IWeb3Auth {
   public ready = false;
 
-  private _connection: Connection | null = null;
+  private _connection: WalletResult | null = null;
+
+  private _solanaWallet: NativeSolanaWallet | null = null;
+
+  // Incremented by each wallet build and by logout, so a stale build cannot bind the proxy.
+  private walletBuildId = 0;
 
   private options: SdkInitParams;
 
@@ -182,8 +176,16 @@ class Web3Auth implements IWeb3Auth {
     return Boolean(this.currentSessionId);
   }
 
-  get connection(): Connection | null {
+  get connection(): WalletResult | null {
     return this._connection;
+  }
+
+  /**
+   * Wallet Standard wallet for the Solana React hooks.
+   * @internal
+   */
+  get solanaWallet(): NativeSolanaWallet | null {
+    return this._solanaWallet;
   }
 
   get currentChainId(): string | null {
@@ -231,14 +233,14 @@ class Web3Auth implements IWeb3Auth {
     return `${this.options.dashboardUrl}/v${version.split(".")[0]}`;
   }
 
-  on(event: "connected" | "disconnected", listener: () => void): this {
+  on(event: Web3AuthEvent, listener: () => void): this {
     const listeners = this._listeners.get(event) ?? new Set<() => void>();
     this._listeners.set(event, listeners);
     listeners.add(listener);
     return this;
   }
 
-  removeListener(event: "connected" | "disconnected", listener: () => void): this {
+  removeListener(event: Web3AuthEvent, listener: () => void): this {
     this._listeners.get(event)?.delete(listener);
     return this;
   }
@@ -863,10 +865,10 @@ class Web3Auth implements IWeb3Auth {
     await this.syncSessionTokensToState();
   }
 
-  public async connectTo(loginParams: SdkLoginParams): Promise<Connection | null> {
+  public async connectTo(loginParams: SdkLoginParams): Promise<WalletResult | null> {
     const isSFA = !!loginParams.idToken;
 
-    let connection: Connection | null = null;
+    let connection: WalletResult | null = null;
     if (isSFA) {
       const idToken = loginParams.idToken;
       const authConnectionId = loginParams.authConnectionId;
@@ -1056,73 +1058,10 @@ class Web3Auth implements IWeb3Auth {
     this.options.sessionTime = 86400;
   }
 
-  protected async getWallet(privateKey: string): Promise<Connection> {
-    if (this.currentChainNamespace === CHAIN_NAMESPACES.SOLANA) {
-      const solanaChainConfigs = (this.options.chains || []).filter((chain) => chain.chainNamespace === CHAIN_NAMESPACES.SOLANA);
-      const solanaWallet = await createNativeSolanaWallet({
-        privateKey,
-        solanaChainConfigs,
-        // Fallback when Wallet Standard callers omit `chain`; preferred path uses chain config rpcTarget.
-        getRpcUrl: () => this.currentChain?.rpcTarget,
-      });
-      return {
-        ethereumProvider: null,
-        solanaWallet,
-        connectorName: WALLET_CONNECTORS.AUTH,
-        connectorNamespace: CONNECTOR_NAMESPACES.SOLANA,
-      };
-    }
-
-    const chain = this.currentChain;
-    if (!chain) throw InitializationError.invalidParams("current chain is required");
-    const configuredChains = this.options.chains;
-    if (!configuredChains) throw InitializationError.invalidParams("chains are required");
-    const evmChains = configuredChains.filter((configuredChain) => configuredChain.chainNamespace === CHAIN_NAMESPACES.EIP155);
-    const currentIsListed = evmChains.some((configuredChain) => configuredChain.chainId.toLowerCase() === chain.chainId.toLowerCase());
-    const signerChains = chain.chainNamespace === CHAIN_NAMESPACES.EIP155 && !currentIsListed ? [chain, ...evmChains] : evmChains;
-    const signerProvider = createEvmSignerProvider({
-      privateKey,
-      currentChain: chain,
-      chains: signerChains,
-      keyExportEnabled: this.projectConfig?.enableKeyExport,
-    });
-
-    // EIP-155: optional AA wrapping, then expose the common EIP-1193 proxy.
-    if (this.currentChainNamespace === CHAIN_NAMESPACES.EIP155) {
-      let ethereumProvider: IProvider = signerProvider;
-      const is7702SmartAccount = this.options.accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702;
-      // EIP-7702 uses EOA + 5792/7702 RPC only; skip ERC-4337 AA provider wrapping
-      if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
-        const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((item) => item.chainId) || []);
-        const aaProvider = await accountAbstractionProvider({
-          accountAbstractionConfig: this.options.accountAbstractionConfig,
-          provider: signerProvider,
-          chain,
-          chains: configuredChains.filter((configuredChain) => aaChainIds.has(configuredChain.chainId)),
-        });
-        ethereumProvider = aaProvider;
-      }
-
-      this.commonJRPCProvider?.updateProviderEngineProxy(ethereumProvider);
-      return {
-        ethereumProvider: this.commonJRPCProvider ?? ethereumProvider,
-        solanaWallet: null,
-        connectorName: WALLET_CONNECTORS.AUTH,
-        connectorNamespace: CONNECTOR_NAMESPACES.EIP155,
-      };
-    }
-
-    // OTHER (and any non-Solana / non-EIP-155 namespace): keep the signer for key/RPC
-    // access, but do not wrap AA or claim an EIP-155 connector namespace.
-    const ethereumProvider: IProvider = signerProvider;
-    this.commonJRPCProvider?.updateProviderEngineProxy(ethereumProvider);
-    return {
-      ethereumProvider: this.commonJRPCProvider ?? ethereumProvider,
-      solanaWallet: null,
-      connectorName: WALLET_CONNECTORS.AUTH,
-      // CONNECTOR_NAMESPACES has no OTHER; preserve the chain namespace at runtime.
-      connectorNamespace: this.currentChainNamespace as ConnectorNamespaceType,
-    };
+  protected async getWallet(privateKey: string): Promise<WalletResult> {
+    const result = await this.loadWallet(privateKey);
+    if (!result) throw LoginError.loginFailed("wallet setup was cancelled");
+    return result;
   }
 
   protected initWalletServicesConfig(projectConfig: ProjectConfig) {
@@ -1182,14 +1121,18 @@ class Web3Auth implements IWeb3Auth {
     });
 
     // sync chainId
-    this.commonJRPCProvider.on("chainChanged", (chainId) => this.setCurrentChain(chainId));
+    this.commonJRPCProvider.on("chainChanged", (chainId) => {
+      const previousChainId = this.currentChainId;
+      this.setCurrentChain(chainId);
+      if (this.currentChainId !== previousChainId) void this.rebuildWallet();
+    });
   }
 
-  private emit(event: "connected" | "disconnected"): void {
+  private emit(event: Web3AuthEvent): void {
     this._listeners.get(event)?.forEach((l) => l());
   }
 
-  private async login(loginParams: SdkLoginParams): Promise<Connection | null> {
+  private async login(loginParams: SdkLoginParams): Promise<WalletResult | null> {
     if (!this.ready) throw InitializationError.notInitialized("Please call init first.");
     if (!this.options.redirectUrl) throw InitializationError.invalidParams("redirectUrl is required");
     if (!loginParams.authConnection) throw InitializationError.invalidParams("authConnection is required");
@@ -1285,7 +1228,9 @@ class Web3Auth implements IWeb3Auth {
     if (!provider) throw InitializationError.notInitialized();
     provider.removeAllListeners();
     await this.setupCommonJRPCProvider();
+    this.walletBuildId++;
     this._connection = null;
+    this._solanaWallet = null;
 
     this.updateState({
       privKey: "",
@@ -1330,7 +1275,7 @@ class Web3Auth implements IWeb3Auth {
    * @param subVerifierInfoArray - The sub-verifier information array.
    * @returns The connected user information.
    */
-  private async connect(loginParams: SdkLoginParams, subVerifierInfoArray?: SubVerifierInfo[]): Promise<Connection | null> {
+  private async connect(loginParams: SdkLoginParams, subVerifierInfoArray?: SubVerifierInfo[]): Promise<WalletResult | null> {
     const idToken = loginParams.idToken;
     const authConnectionId = loginParams.authConnectionId;
     if (!idToken) throw InitializationError.invalidParams("idToken is required");
@@ -1469,6 +1414,49 @@ class Web3Auth implements IWeb3Auth {
     const newChain = chains.find((chain) => chain.chainId === chainId);
     if (!newChain) throw InitializationError.invalidParams(`Invalid chainId: ${chainId}`);
     this.updateState({ ...this.state, currentChainId: chainId });
+  }
+
+  /** Builds the wallet for the current chain and binds it. Returns null when a newer build or a logout started first. */
+  private async loadWallet(privateKey: string): Promise<WalletResult | null> {
+    const buildId = ++this.walletBuildId;
+    const chain = this.currentChain;
+    if (!chain) throw InitializationError.invalidParams("current chain is required");
+    const chains = this.options.chains;
+    if (!chains) throw InitializationError.invalidParams("chains are required");
+    const built = await buildWallet({
+      privateKey,
+      chain,
+      chains,
+      keyExportEnabled: this.projectConfig?.enableKeyExport,
+      accountAbstractionConfig: this.options.accountAbstractionConfig,
+    });
+    if (buildId !== this.walletBuildId) return null;
+
+    if (built.chainNamespace === CHAIN_NAMESPACES.SOLANA) {
+      const { solanaWallet, ...result } = built;
+      this._solanaWallet = solanaWallet;
+      return result;
+    }
+    this._solanaWallet = null;
+    if (built.chainNamespace === CHAIN_NAMESPACES.EIP155) {
+      this.commonJRPCProvider?.updateProviderEngineProxy(built.provider);
+      return { ...built, provider: this.commonJRPCProvider ?? built.provider };
+    }
+    return built;
+  }
+
+  private async rebuildWallet(): Promise<void> {
+    if (!this._connection) return;
+    try {
+      const privateKey = this.getFinalPrivKey();
+      if (!privateKey) return;
+      const result = await this.loadWallet(privateKey);
+      if (!result) return;
+      this._connection = result;
+      this.emit("connectionUpdated");
+    } catch (error) {
+      log.error("Failed to rebuild the wallet after a chain change", error);
+    }
   }
 
   private updateState(newState: State) {

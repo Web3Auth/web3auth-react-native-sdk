@@ -94,15 +94,8 @@ function createFakeWeb3Auth(overrides: {
     currentChainId: currentChain?.chainId ?? null,
     currentChainNamespace,
     setAnalyticsProperties: vi.fn(),
-    connection:
-      overrides.connected === false || !solanaWallet
-        ? null
-        : {
-            ethereumProvider: null,
-            solanaWallet,
-            connectorName: WALLET_CONNECTORS.AUTH,
-            connectorNamespace: CHAIN_NAMESPACES.SOLANA,
-          },
+    solanaWallet,
+    connection: overrides.connected === false || !solanaWallet ? null : { chainNamespace: CHAIN_NAMESPACES.SOLANA, provider: {}, signer: {} },
   };
 }
 

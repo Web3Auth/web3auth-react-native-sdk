@@ -1,11 +1,11 @@
 // IMP START - Quick Start
-import Web3Auth, { type AccountAbstractionConfig, AUTH_CONNECTION, type Connection, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
+import Web3Auth, { type AccountAbstractionConfig, AUTH_CONNECTION, type WalletResult, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MMKVLoader, useMMKVStorage } from "react-native-mmkv-storage";
-import { createPublicClient, createWalletClient, custom, formatEther } from "viem";
+import { createPublicClient, custom, formatEther } from "viem";
 // IMP END - Quick Start
 
 const scheme = "web3authrnexample"; // Or your desired app redirection scheme
@@ -35,7 +35,7 @@ const storage = new MMKVLoader().initialize();
 export default function App() {
   const [web3auth, setWeb3auth] = useState<Web3Auth | null>(null);
   const [loggedIn, setLoggedIn] = useState(false);
-  const [connection, setConnection] = useState<Connection | null>(null);
+  const [connection, setConnection] = useState<WalletResult | null>(null);
   const [console, setConsole] = useState<string>("");
   const [email, setEmail] = useState<string>("");
   const [useAccountAbstraction, setUseAccountAbstraction] = useMMKVStorage<boolean>("useAccountAbstraction", storage, false);
@@ -120,43 +120,36 @@ export default function App() {
 
   // IMP START - Blockchain Calls
   const getAccounts = async (): Promise<string> => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole("provider not set");
+    if (connection?.chainNamespace !== "eip155" || !connection.signer.account) {
+      uiConsole("signer not set");
       return "";
     }
     setConsole("Getting account");
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [address] = await walletClient.getAddresses();
+    const address = connection.signer.account.address;
     uiConsole(address);
     return address;
   };
 
   const getBalance = async () => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole("provider not set");
+    if (connection?.chainNamespace !== "eip155" || !connection.signer.account) {
+      uiConsole("signer not set");
       return;
     }
     setConsole("Fetching balance");
-    const publicClient = createPublicClient({ transport: custom(provider) });
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [address] = await walletClient.getAddresses();
+    const publicClient = createPublicClient({ transport: custom(connection.provider) });
+    const address = connection.signer.account.address;
     const balance = formatEther(await publicClient.getBalance({ address }));
     uiConsole(balance);
   };
 
   const signMessage = async () => {
-    const provider = connection?.ethereumProvider;
-    if (!provider) {
-      uiConsole("provider not set");
+    if (connection?.chainNamespace !== "eip155" || !connection.signer.account) {
+      uiConsole("signer not set");
       return;
     }
     setConsole("Signing message");
-    const walletClient = createWalletClient({ transport: custom(provider) });
-    const [account] = await walletClient.getAddresses();
-    const signedMessage = await walletClient.signMessage({
-      account,
+    const signedMessage = await connection.signer.signMessage({
+      account: connection.signer.account,
       message: "YOUR_MESSAGE",
     });
     uiConsole(signedMessage);
