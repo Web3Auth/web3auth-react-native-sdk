@@ -23,7 +23,7 @@ export type WagmiBridgeController = {
   getDisconnectOrigin: () => DisconnectOrigin;
   setDisconnectOrigin: (origin: DisconnectOrigin) => void;
   sync: (params: { shouldBind: boolean; provider: EIP1193Provider | null; connectorName: string | null }) => Promise<void>;
-  watchSpontaneousDisconnect: (onSpontaneousDisconnect: () => Promise<void>) => () => void;
+  watchSpontaneousDisconnect: (onSpontaneousDisconnect: () => Promise<void>, getProvider: () => EIP1193Provider | null) => () => void;
   dispose: () => Promise<void>;
 };
 
@@ -125,7 +125,7 @@ export function createWagmiBridgeController(config: Config, originRef?: Disconne
           }
         }
       }),
-    watchSpontaneousDisconnect: (onSpontaneousDisconnect) => {
+    watchSpontaneousDisconnect: (onSpontaneousDisconnect, getProvider) => {
       return watchConnections(config, {
         onChange: (connections, previousConnections) => {
           if (disposed) return;
@@ -143,19 +143,16 @@ export function createWagmiBridgeController(config: Config, originRef?: Disconne
             try {
               await onSpontaneousDisconnect();
             } catch (error) {
-              // Wagmi already dropped the connection for accountsChanged:[] /
-              // provider disconnect. If Web3Auth logout fails, re-adopt the
-              // prior binding so both sides stay aligned.
+              // Wagmi already dropped the connection. Restore it only if the
+              // SDK still has an EVM session, even if React hasn't rendered yet.
               log.error("Failed to log out Web3Auth after spontaneous wagmi disconnect", error);
-              if (!disposed && lastBinding.provider) {
-                const connector = getWeb3AuthConnector(config);
-                if (connector) {
-                  try {
-                    await connect(config, { connector });
-                  } catch (reconnectError) {
-                    log.error("Failed to restore wagmi connection after spontaneous logout failure", reconnectError);
-                  }
-                }
+              if (disposed || !getProvider()) return;
+              const connector = getWeb3AuthConnector(config);
+              if (!connector) return;
+              try {
+                await connect(config, { connector });
+              } catch (reconnectError) {
+                log.error("Failed to restore wagmi connection after spontaneous logout failure", reconnectError);
               }
             } finally {
               disconnectOriginRef.current = null;

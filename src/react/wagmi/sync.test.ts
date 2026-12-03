@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 
 import { connect, disconnect, getConnections, getConnectors } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
+import type { EIP1193Provider } from "viem";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createWeb3AuthWagmiConfig } from "./config";
@@ -41,7 +42,7 @@ const ethereum: CustomChainConfig = {
 
 function createBridgeFixture(provider: FakeProvider | null) {
   const originRef: DisconnectOriginRef = { current: null };
-  const providerRef = { current: provider as never };
+  const providerRef: { current: EIP1193Provider | null } = { current: provider as never };
   const logout = vi.fn(async () => undefined);
 
   const config = createWeb3AuthWagmiConfig({
@@ -125,7 +126,7 @@ describe("createWagmiBridgeController", () => {
 
   it("logs out on spontaneous provider disconnect events", async () => {
     const provider = new FakeProvider();
-    const { bridge, logout } = createBridgeFixture(provider);
+    const { bridge, logout, providerRef } = createBridgeFixture(provider);
     const spontaneousLogout = vi.fn(async () => undefined);
 
     await bridge.sync({
@@ -134,7 +135,7 @@ describe("createWagmiBridgeController", () => {
       connectorName: "auth",
     });
 
-    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => providerRef.current);
     provider.emit("accountsChanged", []);
     await vi.waitFor(() => {
       expect(spontaneousLogout).toHaveBeenCalledTimes(1);
@@ -145,7 +146,7 @@ describe("createWagmiBridgeController", () => {
 
   it("restores wagmi when spontaneous logout after accountsChanged:[] fails", async () => {
     const provider = new FakeProvider();
-    const { config, bridge } = createBridgeFixture(provider);
+    const { config, bridge, providerRef } = createBridgeFixture(provider);
     const spontaneousLogout = vi.fn(async () => {
       throw new Error("logout failed");
     });
@@ -163,7 +164,7 @@ describe("createWagmiBridgeController", () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
+      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => providerRef.current);
       provider.emit("accountsChanged", []);
 
       await vi.waitFor(() => {
@@ -180,6 +181,39 @@ describe("createWagmiBridgeController", () => {
       stop();
     } finally {
       process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it.each(["accountsChanged", "disconnect"])("does not restore a stale binding after %s and a local cleanup failure", async (event) => {
+    const provider = new FakeProvider();
+    const request = vi.spyOn(provider, "request");
+    const { config, bridge, originRef, providerRef, logout } = createBridgeFixture(provider);
+    const spontaneousLogout = vi.fn(async () => {
+      providerRef.current = null;
+      throw new Error("local cleanup failed");
+    });
+
+    await bridge.sync({ shouldBind: true, provider: provider as never, connectorName: "auth" });
+    const connector = getConnections(config)[0]!.connector;
+    const reconnect = vi.spyOn(connector, "connect");
+    request.mockClear();
+
+    // The SDK has disconnected, but React has not yet sent an unbind to the bridge.
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => providerRef.current);
+    try {
+      provider.emit(event, []);
+      await vi.waitFor(() => {
+        expect(spontaneousLogout).toHaveBeenCalledTimes(1);
+        expect(originRef.current).toBeNull();
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(getConnections(config)).toHaveLength(0);
+      expect(config.state.status).toBe("disconnected");
+      expect(provider.eventNames()).toEqual([]);
+      expect(logout).not.toHaveBeenCalled();
+    } finally {
+      stop();
     }
   });
 
