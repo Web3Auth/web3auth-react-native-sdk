@@ -511,8 +511,8 @@ describe("attributed remote session cleanup", () => {
     await sdk.refreshSession();
   });
 
-  it("does not publish a startup wallet if logout starts during wallet setup", async () => {
-    const { newSdk } = fixture();
+  it.each([false, true])("does not publish a startup wallet if logout starts during wallet setup (erase fails: %s)", async (eraseFails) => {
+    const { newSdk, values, eraseFailures } = fixture();
     const previous = newSdk();
     await previous.init();
     await previous.connectTo(hosted());
@@ -529,12 +529,21 @@ describe("attributed remote session cleanup", () => {
     });
     const init = sdk.init();
     await started.promise;
+    const failedKey = nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID);
+    if (eraseFails) eraseFailures.add(failedKey);
     const logout = sdk.logout();
     release.resolve();
-    await Promise.all([init, logout]);
+    await Promise.all([init, eraseFails ? expect(logout).rejects.toThrow(/removing value/i) : logout]);
     expect(sdk.connection).toBeNull();
     expect(connected).not.toHaveBeenCalled();
     expect(disconnected).not.toHaveBeenCalled();
+    if (eraseFails) {
+      expect(values.has(failedKey)).toBe(true);
+      await expect(sdk.connectTo(hosted())).rejects.toThrow(/removing value/i);
+      eraseFailures.delete(failedKey);
+      await sdk.connectTo(hosted());
+      expect(sdk.connected).toBe(true);
+    }
   });
 
   it.each([false, true])("waits for active Citadel refresh before cleanup (returned mismatch: %s)", async (mismatch) => {

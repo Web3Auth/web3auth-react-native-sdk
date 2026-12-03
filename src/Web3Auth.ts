@@ -409,7 +409,8 @@ class Web3Auth implements IWeb3Auth {
           }
         }
       }
-      if (this.pendingCleanup) await this.pendingCleanup;
+      // The cleanup caller receives the error; the next login retries any unfinished erase.
+      if (this.pendingCleanup) await this.pendingCleanup.catch(() => undefined);
       this.ready = true;
       if (this.connected) this.emit("connected");
 
