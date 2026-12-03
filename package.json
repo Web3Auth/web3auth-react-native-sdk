@@ -69,7 +69,7 @@
   ],
   "dependencies": {
     "@solana/client": "^1.7.0",
-    "@solana/keys": "^2.3.0",
+    "@solana/keys": "^8.6.0",
     "@solana/kit": "^6.10.0",
     "@solana/wallet-standard-features": "^1.5.0",
     "@toruslabs/base-controllers": "^10.0.0",
