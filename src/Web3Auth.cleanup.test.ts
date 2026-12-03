@@ -496,6 +496,20 @@ describe("attributed remote session cleanup", () => {
     expect(values).toEqual(stored);
   });
 
+  it("keeps the active session when refresh cannot read a token", async () => {
+    const { newSdk, values } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(hosted());
+    const stored = new Map(values);
+    const error = new Error("Token read failed");
+    vi.spyOn(AuthSessionManager.prototype, "getIdToken").mockRejectedValueOnce(error);
+    await expect(sdk.refreshSession()).rejects.toBe(error);
+    expect(values).toEqual(stored);
+    expect(sdk.connected).toBe(true);
+    await sdk.refreshSession();
+  });
+
   it("does not publish a startup wallet if logout starts during wallet setup", async () => {
     const { newSdk } = fixture();
     const previous = newSdk();
