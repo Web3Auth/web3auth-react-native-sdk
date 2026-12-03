@@ -21,6 +21,7 @@
 # Product code
 src/                            @Web3Auth/Web3Auth-Product
 demo/                           @Web3Auth/Web3Auth-Product
+.changeset/                     @Web3Auth/Web3Auth-Product
 
 # Most restrictive — last match wins
 .github/CODEOWNERS              @Web3Auth/Web3Auth-Admins
