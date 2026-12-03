@@ -78,8 +78,10 @@ class Web3Auth implements IWeb3Auth {
 
   private _solanaWallet: NativeSolanaWallet | null = null;
 
-  // Incremented by each wallet build and by logout, so a stale build cannot bind the proxy.
+  // Incremented by each wallet build and by logout, so a stale build cannot replace the connection.
   private walletBuildId = 0;
+
+  private walletChainId: string | null = null;
 
   private options: SdkInitParams;
 
@@ -957,7 +959,8 @@ class Web3Auth implements IWeb3Auth {
       this._connection = result;
       this.emit("connectionUpdated");
     } catch (error) {
-      if (previousChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: previousChainId });
+      // Report the chain of the signer that stays active. A cancelled overlapping switch may have moved the chain id.
+      if (this.walletChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: this.walletChainId });
       throw error;
     }
   }
@@ -1262,6 +1265,7 @@ class Web3Auth implements IWeb3Auth {
   private async clearLocalSessionState(): Promise<void> {
     this.currentSessionId = null;
     this.walletBuildId++;
+    this.walletChainId = null;
     this._connection = null;
     this._solanaWallet = null;
 
@@ -1465,10 +1469,11 @@ class Web3Auth implements IWeb3Auth {
       privateKey,
       chain,
       chains,
-      keyExportEnabled: this.projectConfig?.enableKeyExport,
+      keyExportEnabled: this.options.walletServicesConfig?.enableKeyExport ?? this.projectConfig?.enableKeyExport,
       accountAbstractionConfig: this.options.accountAbstractionConfig,
     });
     if (buildId !== this.walletBuildId) return null;
+    this.walletChainId = chain.chainId;
 
     if (built.chainNamespace === CHAIN_NAMESPACES.SOLANA) {
       const { solanaWallet, ...result } = built;

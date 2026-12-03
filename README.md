@@ -414,6 +414,7 @@ To change chains, call `web3auth.switchChain({ chainId })` with a chain id from 
 | `createWalletClient({ transport: custom(ethereumProvider) })` | `connection.signer`                                                             |
 | `ethereumProvider.request({ method: "eth_*" })`               | `connection.signer` to sign and send, a viem public client to read              |
 | `wallet_switchEthereumChain` on `ethereumProvider`            | `web3auth.switchChain({ chainId })`                                             |
+| `eth_public_key` / `public_key` (33-byte compressed key)      | Removed. `signer.account.publicKey` gives the 65-byte uncompressed key          |
 | `connection.ethereumProvider` passed to ethers or wagmi       | `connection.signer`, or `WagmiProvider` from `@web3auth/react-native-sdk/wagmi` |
 | `connection.solanaWallet`                                     | `connection.signer`, or `useSolanaWallet().solanaWallet` in React               |
 | `connectorName`, `connectorNamespace`                         | Removed. Use `chainNamespace`.                                                  |

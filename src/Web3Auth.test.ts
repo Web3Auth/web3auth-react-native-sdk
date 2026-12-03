@@ -29,7 +29,10 @@ const holesky: CustomChainConfig = { ...mainnet, chainId: "0x4268", displayName:
 
 type Internals = {
   _connection: unknown;
+  walletChainId: string | null;
+  projectConfig: Record<string, unknown>;
   state: Record<string, unknown>;
+  initWalletServicesConfig: (projectConfig: Record<string, unknown>) => void;
 };
 
 function deferred<T>() {
@@ -44,7 +47,7 @@ function evmBuild(chain: CustomChainConfig) {
   return { chainNamespace: CHAIN_NAMESPACES.EIP155, provider: { id: `provider-${chain.chainId}` }, signer: { id: `signer-${chain.chainId}` } };
 }
 
-function createWeb3Auth({ connected }: { connected: boolean }) {
+function createWeb3Auth({ connected, options = {} }: { connected: boolean; options?: Record<string, unknown> }) {
   const web3Auth = new Web3Auth(
     {} as never,
     {} as never,
@@ -52,14 +55,18 @@ function createWeb3Auth({ connected }: { connected: boolean }) {
       clientId: "client",
       redirectUrl: "app://redirect",
       chains: [mainnet, sepolia, holesky],
+      ...options,
     } as never
   );
   const internals = web3Auth as unknown as Internals;
   internals.state = { privKey: "11".repeat(32), currentChainId: mainnet.chainId };
-  if (connected) internals._connection = evmBuild(mainnet);
+  if (connected) {
+    internals._connection = evmBuild(mainnet);
+    internals.walletChainId = mainnet.chainId;
+  }
   const onUpdated = vi.fn<() => void>();
   web3Auth.on("connectionUpdated", onUpdated);
-  return { web3Auth, onUpdated };
+  return { web3Auth, internals, onUpdated };
 }
 
 describe("Web3Auth.switchChain", () => {
@@ -131,5 +138,40 @@ describe("Web3Auth.switchChain", () => {
     expect(onUpdated).not.toHaveBeenCalled();
     expect(web3Auth.connection).toBe(before);
     expect(web3Auth.currentChainId).toBe(mainnet.chainId);
+  });
+
+  it("reports the active signer chain when the latest of overlapping switches fails", async () => {
+    const { web3Auth, onUpdated } = createWeb3Auth({ connected: true });
+    const before = web3Auth.connection;
+    const slow = deferred<ReturnType<typeof evmBuild>>();
+    buildWalletMock.mockImplementationOnce(() => slow.promise).mockRejectedValueOnce(new Error("bundler down"));
+
+    const first = web3Auth.switchChain({ chainId: sepolia.chainId });
+    await expect(web3Auth.switchChain({ chainId: holesky.chainId })).rejects.toThrow("bundler down");
+    slow.resolve(evmBuild(sepolia));
+    await first;
+
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(web3Auth.connection).toBe(before);
+    expect(web3Auth.currentChainId).toBe(mainnet.chainId);
+  });
+});
+
+describe("Web3Auth wallet key export", () => {
+  afterEach(() => {
+    buildWalletMock.mockReset();
+  });
+
+  it("blocks private_key when the app disables key export and the dashboard enables it", async () => {
+    const { buildWallet } = await vi.importActual<typeof import("./wallets")>("./wallets");
+    buildWalletMock.mockImplementation((options) => buildWallet(options as Parameters<typeof buildWallet>[0]));
+    const { web3Auth, internals } = createWeb3Auth({ connected: true, options: { walletServicesConfig: { enableKeyExport: false } } });
+    internals.projectConfig = { enableKeyExport: true };
+    internals.initWalletServicesConfig(internals.projectConfig);
+
+    await web3Auth.switchChain({ chainId: sepolia.chainId });
+
+    const connection = web3Auth.connection!;
+    await expect(connection.provider.request({ method: "private_key" })).rejects.toThrow("Exporting private key is disabled");
   });
 });
