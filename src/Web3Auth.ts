@@ -17,7 +17,6 @@ import {
   version,
   WEB3AUTH_NETWORK,
 } from "@web3auth/auth";
-import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
 import type {
   AccountAbstractionMultiChainConfig,
   ChainNamespaceType,
@@ -69,7 +68,7 @@ import {
   getHashQueryParams,
   getInitializationTrackData,
 } from "./utils";
-import { createNativeSolanaWallet } from "./wallets";
+import { createEvmSignerProvider, createNativeSolanaWallet } from "./wallets";
 
 // Inlined from @web3auth/no-modal/base/utils to avoid loading the barrel file
 const isHexStrict = (hex: unknown): boolean => (typeof hex === "string" || typeof hex === "number") && /^(-)?0x[0-9a-f]*$/i.test(String(hex));
@@ -1076,26 +1075,25 @@ class Web3Auth implements IWeb3Auth {
 
     const chain = this.currentChain;
     if (!chain) throw InitializationError.invalidParams("current chain is required");
-    const eoaProvider = new EthereumPrivateKeyProvider({
-      config: {
-        keyExportEnabled: this.projectConfig?.enableKeyExport,
-        chainConfig: chain,
-      },
+    const configuredChains = this.options.chains;
+    if (!configuredChains) throw InitializationError.invalidParams("chains are required");
+    const signerProvider = createEvmSignerProvider({
+      privateKey,
+      currentChain: chain,
+      chains: configuredChains,
+      keyExportEnabled: this.projectConfig?.enableKeyExport,
     });
-    await eoaProvider.setupProvider(privateKey);
 
     // EIP-155: optional AA wrapping, then expose the common EIP-1193 proxy.
     if (this.currentChainNamespace === CHAIN_NAMESPACES.EIP155) {
-      let ethereumProvider: IProvider = eoaProvider;
+      let ethereumProvider: IProvider = signerProvider;
       const is7702SmartAccount = this.options.accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702;
       // EIP-7702 uses EOA + 5792/7702 RPC only; skip ERC-4337 AA provider wrapping
       if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
-        const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((chain) => chain.chainId) || []);
-        const configuredChains = this.options.chains;
-        if (!configuredChains) throw InitializationError.invalidParams("chains are required");
+        const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((item) => item.chainId) || []);
         const aaProvider = await accountAbstractionProvider({
           accountAbstractionConfig: this.options.accountAbstractionConfig,
-          provider: eoaProvider,
+          provider: signerProvider,
           chain,
           chains: configuredChains.filter((configuredChain) => aaChainIds.has(configuredChain.chainId)),
         });
@@ -1111,12 +1109,12 @@ class Web3Auth implements IWeb3Auth {
       };
     }
 
-    // OTHER (and any non-Solana / non-EIP-155 namespace): keep the EOA provider for key/RPC
+    // OTHER (and any non-Solana / non-EIP-155 namespace): keep the signer for key/RPC
     // access, but do not wrap AA or claim an EIP-155 connector namespace.
-    // Mirrors the previous WalletResult OTHER branch (provider set, signer null).
-    this.commonJRPCProvider?.updateProviderEngineProxy(eoaProvider as IProvider);
+    const ethereumProvider: IProvider = signerProvider;
+    this.commonJRPCProvider?.updateProviderEngineProxy(ethereumProvider);
     return {
-      ethereumProvider: this.commonJRPCProvider ?? eoaProvider,
+      ethereumProvider: this.commonJRPCProvider ?? ethereumProvider,
       solanaWallet: null,
       connectorName: WALLET_CONNECTORS.AUTH,
       // CONNECTOR_NAMESPACES has no OTHER; preserve the chain namespace at runtime.

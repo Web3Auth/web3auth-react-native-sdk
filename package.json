@@ -84,7 +84,6 @@
     "@wallet-standard/base": "^1.1.1",
     "@wallet-standard/features": "^1.1.1",
     "@web3auth/auth": "^12.0.0",
-    "@web3auth/ethereum-provider": "^9.7.0",
     "@web3auth/no-modal": "^11.4.3",
     "@web3auth/ws-embed": "^7.0.0",
     "buffer": "^6.0.3",
@@ -100,7 +99,8 @@
     "loglevel": "^1.9.2",
     "react-native-url-polyfill": "^2.0.0",
     "readable-stream": "^4.8.0",
-    "urijs": "^1.19.11"
+    "urijs": "^1.19.11",
+    "viem": "^2.58.8"
   },
   "peerDependencies": {
     "@solana/react-hooks": "^1.4.1",
@@ -109,7 +109,6 @@
     "react": ">=19.2.3",
     "react-native": ">=0.87.0",
     "react-native-quick-crypto": ">=1.0.0",
-    "viem": ">=2.58.8",
     "vue": ">=3.5.46",
     "wagmi": ">=3.7.12"
   },
@@ -121,9 +120,6 @@
       "optional": true
     },
     "@wagmi/core": {
-      "optional": true
-    },
-    "viem": {
       "optional": true
     },
     "vue": {
@@ -156,7 +152,6 @@
     "react-native": "^0.88.1",
     "react-test-renderer": "^19.3.1",
     "typescript": "^7.0.2",
-    "viem": "^2.58.8",
     "vite-plus": "1.8.0",
     "vue": "^3.5.46",
     "wagmi": "^3.7.12"
