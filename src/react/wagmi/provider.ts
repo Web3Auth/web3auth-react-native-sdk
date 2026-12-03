@@ -1,23 +1,22 @@
-import { CHAIN_NAMESPACES, WALLET_CONNECTORS } from "@web3auth/no-modal";
+import { CHAIN_NAMESPACES } from "@web3auth/no-modal";
 import { createContext, createElement, Fragment, type PropsWithChildren, useContext, useEffect, useMemo, useRef } from "react";
-import type { EIP1193Provider } from "viem";
 import { useConfig as useWagmiConfig, WagmiProvider as WagmiProviderBase } from "wagmi";
 
 import { log } from "../../base/loglevel";
-import type { WalletResult } from "../../types/interface";
+import type { EvmSigner, WalletResult } from "../../types/interface";
 import { useWeb3Auth } from "../hooks/useWeb3Auth";
 import { createWeb3AuthWagmiConfig } from "./config";
 import { defaultWagmiConfig, type DisconnectOrigin } from "./constants";
 import type { WagmiProviderProps } from "./interface";
 import { createWagmiBridgeController, type DisconnectOriginRef } from "./sync";
 
-function evmProviderOf(connection: WalletResult | null): EIP1193Provider | null {
-  return connection?.chainNamespace === CHAIN_NAMESPACES.EIP155 ? (connection.provider as EIP1193Provider) : null;
+function evmSignerOf(connection: WalletResult | null): EvmSigner | null {
+  return connection?.chainNamespace === CHAIN_NAMESPACES.EIP155 ? connection.signer : null;
 }
 
 type WagmiBridgeContextValue = {
   originRef: DisconnectOriginRef;
-  providerRef: { current: EIP1193Provider | null };
+  signerRef: { current: EvmSigner | null };
 };
 
 const WagmiBridgeContext = createContext<WagmiBridgeContextValue | null>(null);
@@ -57,19 +56,12 @@ function Web3AuthWagmiProvider({ children }: PropsWithChildren) {
     const bridgeContextValue = bridgeContext;
     if (!bridge || !bridgeContextValue) return undefined;
 
-    const ethereumProvider = evmProviderOf(connection);
-    bridgeContextValue.providerRef.current = ethereumProvider;
-    const shouldBind = Boolean(isConnected && ethereumProvider);
+    const signer = evmSignerOf(connection);
+    bridgeContextValue.signerRef.current = signer;
 
-    bridge
-      .sync({
-        shouldBind,
-        provider: ethereumProvider,
-        connectorName: ethereumProvider ? WALLET_CONNECTORS.AUTH : null,
-      })
-      .catch((error) => {
-        log.error("Failed to synchronize Web3Auth session with wagmi", error);
-      });
+    bridge.sync({ shouldBind: Boolean(isConnected && signer), signer }).catch((error) => {
+      log.error("Failed to synchronize Web3Auth session with wagmi", error);
+    });
 
     return undefined;
   }, [bridgeContext, connection, isConnected, wagmiConfig]);
@@ -86,7 +78,7 @@ function Web3AuthWagmiProvider({ children }: PropsWithChildren) {
 
 export function WagmiProvider({ children, config, ...props }: PropsWithChildren<WagmiProviderProps>) {
   const { web3Auth, isInitialized, connection } = useWeb3Auth();
-  const providerRef = useRef<EIP1193Provider | null>(null);
+  const signerRef = useRef<EvmSigner | null>(null);
   const originRef = useRef<DisconnectOriginRef>({ current: null }).current;
   const logoutRef = useRef<() => Promise<void>>(async () => undefined);
   const configOverridesRef = useRef(config);
@@ -97,7 +89,7 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
     await web3Auth.logout();
   };
 
-  providerRef.current = evmProviderOf(connection);
+  signerRef.current = evmSignerOf(connection);
 
   const finalConfig = useMemo(() => {
     web3Auth?.setAnalyticsProperties({ wagmi_enabled: true });
@@ -108,7 +100,16 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
       preferredChainId: web3Auth.currentChainId,
       // Captured at initialization; remount WagmiProvider to apply new overrides.
       configOverrides: configOverridesRef.current,
-      getProvider: () => providerRef.current,
+      getSigner: () => signerRef.current,
+      switchChain: async (chainId: number) => {
+        const chain = web3Auth.configuredChains.find(
+          (item) => item.chainNamespace === CHAIN_NAMESPACES.EIP155 && Number.parseInt(item.chainId, 16) === chainId
+        );
+        if (!chain) throw new Error(`Chain ${chainId} is not configured`);
+        await web3Auth.switchChain({ chainId: chain.chainId });
+        // The connectionUpdated render runs after this resolves; the connector reads the new signer now.
+        signerRef.current = evmSignerOf(web3Auth.connection);
+      },
       getDisconnectOrigin: () => originRef.current,
       setDisconnectOrigin: (origin: DisconnectOrigin) => {
         originRef.current = origin;
@@ -120,7 +121,7 @@ export function WagmiProvider({ children, config, ...props }: PropsWithChildren<
   const bridgeContext = useMemo<WagmiBridgeContextValue>(
     () => ({
       originRef,
-      providerRef,
+      signerRef,
     }),
     [originRef]
   );

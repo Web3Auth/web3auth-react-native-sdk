@@ -4,7 +4,7 @@ import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Text, View } from "react-native";
-import { createPublicClient, custom, formatEther } from "viem";
+import { createPublicClient, formatEther, http } from "viem";
 // IMP END - Quick Start
 
 const scheme = "web3authrnbareaggregateexample"; // Or your desired app redirection scheme
@@ -156,7 +156,7 @@ export default function App() {
       return;
     }
     setConsole("Fetching balance");
-    const publicClient = createPublicClient({ transport: custom(connection.provider) });
+    const publicClient = createPublicClient({ chain: connection.signer.chain, transport: http() });
     const address = connection.signer.account.address;
     const balance = formatEther(await publicClient.getBalance({ address }));
     uiConsole(balance);

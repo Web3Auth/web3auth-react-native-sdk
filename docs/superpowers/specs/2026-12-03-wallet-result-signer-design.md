@@ -30,25 +30,26 @@ export type WalletResult =
 
 ## Result per namespace
 
-`buildWallet` in `src/wallets/walletResult.ts` builds the provider and signer. It has no side effects. `Web3Auth` binds the common proxy and keeps the internal Solana wallet.
+`buildWallet` in `src/wallets/walletResult.ts` builds the provider and signer. It has no side effects. `Web3Auth` keeps the internal Solana wallet.
 
-| Namespace | `provider`                                             | `signer`                                                    |
-| --------- | ------------------------------------------------------ | ----------------------------------------------------------- |
-| `eip155`  | Common EIP-1193 proxy (signer provider or AA provider) | viem `WalletClient`, or permissionless `SmartAccountClient` |
-| `solana`  | `CommonPrivateKeyProvider` (key export only)           | `KeyPairSigner` from `createSignerFromKeyPair`              |
-| `other`   | `CommonPrivateKeyProvider` (key export only)           | `null`                                                      |
+| Namespace | `provider`                                   | `signer`                                                    |
+| --------- | -------------------------------------------- | ----------------------------------------------------------- |
+| `eip155`  | `CommonPrivateKeyProvider` (key export only) | viem `WalletClient`, or permissionless `SmartAccountClient` |
+| `solana`  | `CommonPrivateKeyProvider` (key export only) | `KeyPairSigner` from `createSignerFromKeyPair`              |
+| `other`   | `CommonPrivateKeyProvider` (key export only) | `null`                                                      |
+
+`provider` is the same on every namespace, as in the Node SDK. The SDK has no EIP-1193 provider for EVM. Callers sign and send with `signer`, and read chain data with their own viem public client.
 
 ### EVM
 
-- The account is `privateKeyToAccount(\`0x${privateKey}\`)`. The signer provider and the signer use the same account.
+- The account is `privateKeyToAccount(add0x(privateKey))`.
 - Without account abstraction, `signer` is `createWalletClient({ account, chain, transport: http(chain.rpcTarget) })`. `chain` comes from `defineChain` on the current chain config.
-- With ERC-4337 account abstraction, `signer` is `createSmartAccountClient` from `permissionless`. It uses these objects from the no-modal account abstraction provider:
-  - `account`: `aaProvider.smartAccount`
-  - `client`: `aaProvider.publicClient`
-  - `paymaster`: `aaProvider.paymasterClient`, when it exists
+- With ERC-4337 account abstraction, `signer` is `createSmartAccountClient` from `permissionless`. The SDK builds it directly, without the no-modal account abstraction provider:
+  - `account`: `new SmartAccountClass(smartAccountConfig).getSmartAccount({ walletClient, client: publicClient })`. The class comes from `@toruslabs/ethereum-controllers` and matches `smartAccountType` (Biconomy, Kernel, MetaMask, Nexus, Safe, or Trust). `walletClient` is the local EOA `WalletClient`, so the owner signs locally.
+  - `client`: a viem public client on the current chain RPC.
+  - `paymaster`: `createPaymasterClient` from `paymasterConfig`, when it exists. Its transport is `paymasterConfig.transport`, or `http(paymasterConfig.url)`.
   - `bundlerTransport`: `bundlerConfig.transport`, or `http(bundlerConfig.url)`, from the matching `accountAbstractionConfig.chains` item. The other `bundlerConfig` options pass through.
 - With EIP-7702 (`smartAccountEipStandard === EIP_7702`), the SDK does not wrap account abstraction. `signer` is the viem `WalletClient`.
-- `provider` stays EIP-1193, because wagmi and the account abstraction provider need it. This is the one difference from the Node SDK, which uses `CommonPrivateKeyProvider` for every namespace.
 
 ### Solana
 
@@ -58,25 +59,26 @@ export type WalletResult =
 ### Other
 
 - `provider` is `CommonPrivateKeyProvider`. `signer` is `null`.
-- The common EIP-1193 proxy is not bound for this namespace.
 
 ## Chain switch
 
-A viem client binds to one chain, so `signer` must change when the chain changes.
+A viem client binds to one chain, so `signer` must change when the chain changes. The Node SDK has no chain switch. This SDK adds a public method for it:
 
-1. A caller sends `wallet_switchEthereumChain` through `provider`, for example from wagmi.
-2. The signer provider emits `chainChanged`. The common proxy forwards it to `Web3Auth`.
-3. `Web3Auth` sets the current chain. Then it calls `getWallet` again with the session key for the new chain.
-4. `buildWallet` builds a new signer provider, a new account abstraction provider (when configured), and a new `signer`. It points the common proxy at the new provider.
-5. `Web3Auth` sets `_connection` and emits a new `connectionUpdated` event.
-6. The React context listens to `connectionUpdated` and calls `setConnection(web3Auth.connection)`.
+```ts
+switchChain(params: { chainId: string }): Promise<void>;
+```
+
+1. `switchChain` sets the current chain. It throws when the chain id is not configured.
+2. When not connected, it stops there. The next login uses the new chain.
+3. When connected, it calls `buildWallet` with the session key for the new chain.
+4. `Web3Auth` sets `_connection` and emits a new `connectionUpdated` event.
+5. The React context listens to `connectionUpdated` and calls `setConnection(web3Auth.connection)`.
 
 Rules:
 
-- `provider` stays the same common proxy object. Wagmi bindings do not change.
-- When chain switches overlap, only the latest switch writes `_connection`. A counter that each rebuild reads at start and checks at end does this.
-- When account abstraction is on, the old account abstraction provider also rebuilds once on the switch. The SDK drops it after that. This is a known cost.
-- Chain switches across namespaces stay out of scope. The current SDK does not support them.
+- When chain switches overlap, only the latest switch writes `_connection`. A counter that each build reads at start and checks at end does this. Logout also increments the counter.
+- When the rebuild fails, `switchChain` restores the previous chain id, keeps the last `_connection`, and throws the error.
+- `switchChain` accepts any configured chain id. `buildWallet` picks the namespace from the chain.
 
 ## Events
 
@@ -84,15 +86,26 @@ Rules:
 
 ## Errors
 
-- When the rebuild after a chain switch fails, the SDK logs the error and keeps the last good `_connection`. It does not disconnect the user.
-- When account abstraction is configured but the current chain has no bundler config, `getWallet` throws, as it does today.
+- When the rebuild after a chain switch fails, `switchChain` throws. It does not disconnect the user.
+- When account abstraction is configured but the current chain has no bundler config, or the smart account type is not supported, `buildWallet` throws.
 
 ## React layer
 
 - Context: the state type changes to `WalletResult | null`. Add the `connectionUpdated` listener.
-- Wagmi bridge (`src/react/wagmi/provider.ts`, `sync.ts`): read `connection.provider` when `connection.chainNamespace === "eip155"`.
+- Wagmi connector (`src/react/wagmi/connector.ts`): read `connection.signer` when `connection.chainNamespace === "eip155"`.
+  - `getClient` returns `signer`. Wagmi 3 uses it for all connector actions, so `useSignMessage` and `useSendTransaction` sign locally. With account abstraction, wagmi calls the `SmartAccountClient` actions.
+  - `getAccounts` and `getChainId` read `signer.account.address` and `signer.chain.id`.
+  - `getProvider` throws `ProviderNotFoundError`. Wagmi actions that need an EIP-1193 provider, such as `watchAsset`, are not supported.
+  - `switchChain` calls `web3Auth.switchChain` with the configured hex chain id, then emits a wagmi `change` event.
+- Wagmi bridge (`sync.ts`): bind by signer address and chain id. When the signer changes in the same session, emit a wagmi `change` event. Do not disconnect and reconnect.
 - Solana bridge (`src/react/solana/provider.ts`): read the internal Solana wallet when `connection.chainNamespace === "solana"`. Remove the `connectorName` check.
 - Solana hooks (`useSolanaWallet`, `useSignMessage`, `useSignTransaction`, `useSignAndSendTransaction`): read the internal Solana wallet. Their public return types stay the same.
+
+## Removed
+
+- `EvmSignerProvider`, the local EIP-1193 provider for EVM.
+- The `CommonJRPCProvider` proxy and its `chainChanged` handler in `Web3Auth`.
+- The no-modal `accountAbstractionProvider` call.
 
 ## Dependencies
 
@@ -101,22 +114,21 @@ Rules:
 
 ## Demos and docs
 
-- Change the 8 demo `App.tsx` files from `createWalletClient({ transport: custom(connection.ethereumProvider) })` to `connection.signer`.
+- Change the demo `App.tsx` files from `createWalletClient({ transport: custom(connection.ethereumProvider) })` to `connection.signer`. Read balances with `createPublicClient({ chain: connection.signer.chain, transport: http() })`.
 - Update the README examples and add a migration section from `Connection` to `WalletResult`.
 - Change `.changeset/remove-ethereum-provider.md` from `patch` to `major`. Describe the new result shape.
 
 ## Tests
 
-- `getWallet` result shape for `eip155`, `solana`, and `other`.
-- The EVM signer address matches the signer provider address and signs a message.
-- With account abstraction, `signer` is a `SmartAccountClient` built from a mocked account abstraction provider.
+- `buildWallet` result shape for `eip155`, `solana`, and `other`. The EVM `provider` answers `private_key` only.
+- The EVM signer signs a message with the local account.
+- With account abstraction, the smart account class gets the local `WalletClient` as owner, and `signer` is a `SmartAccountClient` on the bundler URL.
 - EIP-7702 config gives a `WalletClient`.
-- A chain switch rebuilds `signer` on the new chain and emits `connectionUpdated`. Overlapping switches keep only the latest result. A failed rebuild keeps the last result.
+- `switchChain` rebuilds `signer` on the new chain and emits `connectionUpdated`. Overlapping switches keep only the latest result. A failed rebuild keeps the last result and the last chain id.
 - The context updates `connection` on `connectionUpdated`.
-- Update the wagmi bridge, Solana bridge, and Solana hook tests to the new shape.
+- The wagmi connector returns `signer` from `getClient` and switches chain through `web3Auth.switchChain`. The bridge updates the chain in place.
 
 ## Out of scope
 
-- Chain switch across namespaces.
-- New public `switchChain` API on `Web3Auth`.
 - Changes to the no-modal package.
+- An EIP-1193 provider for EVM.

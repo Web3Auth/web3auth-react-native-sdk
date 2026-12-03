@@ -1,20 +1,33 @@
 import { createKeyPairFromBytes } from "@solana/keys";
 import { createSignerFromKeyPair, type KeyPairSigner } from "@solana/kit";
-import { SMART_ACCOUNT_EIP_STANDARD } from "@toruslabs/ethereum-controllers";
+import {
+  BiconomySmartAccount,
+  type ISmartAccount,
+  KernelSmartAccount,
+  MetamaskSmartAccount,
+  NexusSmartAccount,
+  type PaymasterConfig,
+  SafeSmartAccount,
+  SMART_ACCOUNT,
+  SMART_ACCOUNT_EIP_STANDARD,
+  type SmartAccountType,
+  TrustSmartAccount,
+} from "@toruslabs/ethereum-controllers";
+import { add0x } from "@toruslabs/metadata-helpers";
 import { getED25519Key } from "@web3auth/auth";
 import {
   type AccountAbstractionMultiChainConfig,
-  accountAbstractionProvider,
   CHAIN_NAMESPACES,
   CommonPrivateKeyProvider,
   type CustomChainConfig,
   type IProvider,
 } from "@web3auth/no-modal";
 import { createSmartAccountClient } from "permissionless";
-import { createWalletClient, http } from "viem";
+import { type Chain, createPublicClient, createWalletClient, defineChain, http } from "viem";
+import { createPaymasterClient } from "viem/account-abstraction";
+import { privateKeyToAccount } from "viem/accounts";
 
 import type { EvmSigner, WalletResult } from "../types/interface";
-import { createEvmSignerProvider, toViemChain } from "./evmSignerProvider";
 import { createNativeSolanaWallet, type NativeSolanaWallet } from "./nativeSolanaWallet";
 
 export type BuildWalletOptions = {
@@ -30,6 +43,42 @@ export type BuiltWallet =
   | { chainNamespace: "eip155"; provider: IProvider; signer: EvmSigner }
   | { chainNamespace: "solana"; provider: IProvider; signer: KeyPairSigner; solanaWallet: NativeSolanaWallet }
   | Extract<WalletResult, { signer: null }>;
+
+const SMART_ACCOUNTS: Partial<Record<SmartAccountType, new (config?: never) => ISmartAccount>> = {
+  [SMART_ACCOUNT.BICONOMY]: BiconomySmartAccount,
+  [SMART_ACCOUNT.KERNEL]: KernelSmartAccount,
+  [SMART_ACCOUNT.METAMASK]: MetamaskSmartAccount,
+  [SMART_ACCOUNT.NEXUS]: NexusSmartAccount,
+  [SMART_ACCOUNT.SAFE]: SafeSmartAccount,
+  [SMART_ACCOUNT.TRUST]: TrustSmartAccount,
+};
+
+function toViemChain(chain: CustomChainConfig): Chain {
+  return defineChain({
+    id: Number.parseInt(chain.chainId, 16),
+    name: chain.displayName,
+    nativeCurrency: {
+      name: chain.tickerName,
+      symbol: chain.ticker,
+      decimals: chain.decimals ?? 18,
+    },
+    rpcUrls: {
+      default: { http: [chain.rpcTarget] },
+    },
+    blockExplorers: chain.blockExplorerUrl
+      ? {
+          default: {
+            name: "explorer",
+            url: chain.blockExplorerUrl,
+          },
+        }
+      : undefined,
+  });
+}
+
+function createPaymaster({ url, transport, ...options }: PaymasterConfig) {
+  return createPaymasterClient({ ...options, transport: transport ?? http(url) });
+}
 
 async function createKeyProvider(options: BuildWalletOptions): Promise<IProvider> {
   const provider = new CommonPrivateKeyProvider({
@@ -52,47 +101,34 @@ async function buildSolanaWallet(options: BuildWalletOptions): Promise<BuiltWall
 }
 
 async function buildEvmWallet(options: BuildWalletOptions): Promise<BuiltWallet> {
-  const { privateKey, chain, chains, keyExportEnabled, accountAbstractionConfig } = options;
-  const evmChains = chains.filter((item) => item.chainNamespace === CHAIN_NAMESPACES.EIP155);
-  const currentIsListed = evmChains.some((item) => item.chainId.toLowerCase() === chain.chainId.toLowerCase());
-  const signerProvider = createEvmSignerProvider({
-    privateKey,
-    currentChain: chain,
-    chains: currentIsListed ? evmChains : [chain, ...evmChains],
-    keyExportEnabled,
-  });
+  const { privateKey, chain, accountAbstractionConfig } = options;
+  const provider = await createKeyProvider(options);
+  const viemChain = toViemChain(chain);
+  const walletClient = createWalletClient({ account: privateKeyToAccount(add0x(privateKey)), chain: viemChain, transport: http(chain.rpcTarget) });
 
-  // EIP-7702 uses the EOA with 5792/7702 RPC only; skip the ERC-4337 provider.
+  // EIP-7702 uses the EOA with 5792/7702 RPC only; skip ERC-4337.
   const erc4337Config = accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702 ? null : accountAbstractionConfig;
-  if (!erc4337Config) {
-    const signer = createWalletClient({ account: signerProvider.signer, chain: toViemChain(chain), transport: http(chain.rpcTarget) });
-    return { chainNamespace: CHAIN_NAMESPACES.EIP155, provider: signerProvider, signer };
-  }
+  if (!erc4337Config) return { chainNamespace: CHAIN_NAMESPACES.EIP155, provider, signer: walletClient };
 
-  const aaChains = erc4337Config.chains ?? [];
-  const aaChainIds = new Set(aaChains.map((item) => item.chainId));
-  const aaProvider = await accountAbstractionProvider({
-    accountAbstractionConfig: erc4337Config,
-    provider: signerProvider,
-    chain,
-    chains: chains.filter((item) => aaChainIds.has(item.chainId)),
-  });
-  const smartAccount = aaProvider.smartAccount;
-  const bundlerConfig = aaChains.find((item) => item.chainId === chain.chainId)?.bundlerConfig;
-  if (!smartAccount || !bundlerConfig) throw new Error(`Smart account is not available for chain ${chain.chainId}`);
-  const { url, transport, ...bundlerOptions } = bundlerConfig;
+  const aaChain = erc4337Config.chains?.find((item) => item.chainId === chain.chainId);
+  const SmartAccount = erc4337Config.smartAccountType ? SMART_ACCOUNTS[erc4337Config.smartAccountType] : undefined;
+  if (!aaChain?.bundlerConfig || !SmartAccount) throw new Error(`Smart account is not available for chain ${chain.chainId}`);
+
+  const publicClient = createPublicClient({ chain: viemChain, transport: http(chain.rpcTarget) });
+  const smartAccount = await new SmartAccount(aaChain.smartAccountConfig as never).getSmartAccount({ walletClient, client: publicClient });
+  const { url: bundlerUrl, transport: bundlerTransport, ...bundlerOptions } = aaChain.bundlerConfig;
   const signer = createSmartAccountClient({
     ...bundlerOptions,
     account: smartAccount,
-    chain: toViemChain(chain),
-    client: aaProvider.publicClient ?? undefined,
-    paymaster: aaProvider.paymasterClient ?? undefined,
-    bundlerTransport: transport ?? http(url),
+    chain: viemChain,
+    client: publicClient,
+    paymaster: aaChain.paymasterConfig ? createPaymaster(aaChain.paymasterConfig) : undefined,
+    bundlerTransport: bundlerTransport ?? http(bundlerUrl),
   });
-  return { chainNamespace: CHAIN_NAMESPACES.EIP155, provider: aaProvider, signer };
+  return { chainNamespace: CHAIN_NAMESPACES.EIP155, provider, signer };
 }
 
-/** Builds the provider and signer for the current chain. It does not bind the SDK proxy. */
+/** Builds the provider and signer for the current chain. It has no side effects. */
 export async function buildWallet(options: BuildWalletOptions): Promise<BuiltWallet> {
   if (options.chain.chainNamespace === CHAIN_NAMESPACES.SOLANA) return buildSolanaWallet(options);
   if (options.chain.chainNamespace === CHAIN_NAMESPACES.EIP155) return buildEvmWallet(options);

@@ -18,7 +18,7 @@ import {
   WEB3AUTH_NETWORK,
 } from "@web3auth/auth";
 import type { AccountAbstractionMultiChainConfig, ChainNamespaceType, SmartAccountsConfig } from "@web3auth/no-modal";
-import { CommonJRPCProvider, SMART_ACCOUNT_WALLET_SCOPE } from "@web3auth/no-modal";
+import { SMART_ACCOUNT_WALLET_SCOPE } from "@web3auth/no-modal";
 import deepmerge from "deepmerge";
 import { jwtDecode, JwtPayload } from "jwt-decode";
 import clonedeep from "lodash.clonedeep";
@@ -101,8 +101,6 @@ class Web3Auth implements IWeb3Auth {
   private currentSessionId: string | null = null;
 
   private addVersionInUrls = true;
-
-  private commonJRPCProvider?: CommonJRPCProvider;
 
   private projectConfig?: ProjectConfig;
 
@@ -327,8 +325,6 @@ class Web3Auth implements IWeb3Auth {
         this.options.authConnectionConfig ?? [],
         "authConnectionId"
       );
-
-      await this.setupCommonJRPCProvider();
 
       this.analytics.setGlobalProperties({ team_id: this.projectConfig.teamId });
 
@@ -948,6 +944,24 @@ class Web3Auth implements IWeb3Auth {
     return connection;
   }
 
+  /** Switches to a configured chain. When connected, rebuilds the wallet and emits `connectionUpdated`. */
+  public async switchChain({ chainId }: { chainId: string }): Promise<void> {
+    const previousChainId = this.currentChainId;
+    this.setCurrentChain(chainId);
+    if (this.currentChainId === previousChainId || !this._connection) return;
+    const privateKey = this.getFinalPrivKey();
+    if (!privateKey) return;
+    try {
+      const result = await this.loadWallet(privateKey);
+      if (!result) return;
+      this._connection = result;
+      this.emit("connectionUpdated");
+    } catch (error) {
+      if (previousChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: previousChainId });
+      throw error;
+    }
+  }
+
   public setAnalyticsProperties(properties: Record<string, unknown>) {
     this.analytics.setGlobalProperties(properties);
   }
@@ -1153,23 +1167,6 @@ class Web3Auth implements IWeb3Auth {
     };
   }
 
-  protected async setupCommonJRPCProvider() {
-    const chain = this.currentChain;
-    const chains = this.options.chains;
-    if (!chain || !chains) throw InitializationError.invalidParams("chain config is required");
-    this.commonJRPCProvider = await CommonJRPCProvider.getProviderInstance({
-      chain,
-      chains,
-    });
-
-    // sync chainId
-    this.commonJRPCProvider.on("chainChanged", (chainId) => {
-      const previousChainId = this.currentChainId;
-      this.setCurrentChain(chainId);
-      if (this.currentChainId !== previousChainId) void this.rebuildWallet();
-    });
-  }
-
   private emit(event: Web3AuthEvent): void {
     this._listeners.get(event)?.forEach((l) => l());
   }
@@ -1264,12 +1261,6 @@ class Web3Auth implements IWeb3Auth {
    */
   private async clearLocalSessionState(): Promise<void> {
     this.currentSessionId = null;
-
-    // re-setup commonJRPCProvider
-    const provider = this.commonJRPCProvider;
-    if (!provider) throw InitializationError.notInitialized();
-    provider.removeAllListeners();
-    await this.setupCommonJRPCProvider();
     this.walletBuildId++;
     this._connection = null;
     this._solanaWallet = null;
@@ -1463,7 +1454,7 @@ class Web3Auth implements IWeb3Auth {
     this.updateState({ ...this.state, currentChainId: chainId });
   }
 
-  /** Builds the wallet for the current chain and binds it. Returns null when a newer build or a logout started first. */
+  /** Builds the wallet for the current chain. Returns null when a newer build or a logout started first. */
   private async loadWallet(privateKey: string): Promise<WalletResult | null> {
     const buildId = ++this.walletBuildId;
     const chain = this.currentChain;
@@ -1485,25 +1476,7 @@ class Web3Auth implements IWeb3Auth {
       return result;
     }
     this._solanaWallet = null;
-    if (built.chainNamespace === CHAIN_NAMESPACES.EIP155) {
-      this.commonJRPCProvider?.updateProviderEngineProxy(built.provider);
-      return { ...built, provider: this.commonJRPCProvider ?? built.provider };
-    }
     return built;
-  }
-
-  private async rebuildWallet(): Promise<void> {
-    if (!this._connection) return;
-    try {
-      const privateKey = this.getFinalPrivKey();
-      if (!privateKey) return;
-      const result = await this.loadWallet(privateKey);
-      if (!result) return;
-      this._connection = result;
-      this.emit("connectionUpdated");
-    } catch (error) {
-      log.error("Failed to rebuild the wallet after a chain change", error);
-    }
   }
 
   private updateState(newState: State) {

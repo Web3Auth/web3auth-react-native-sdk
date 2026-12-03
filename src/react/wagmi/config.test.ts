@@ -1,5 +1,3 @@
-import { EventEmitter } from "events";
-
 import { createStorage, disconnect, getConnections } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -10,18 +8,7 @@ import { type DisconnectOrigin, WEB3AUTH_CONNECTOR_NAME, WEB3AUTH_CONNECTOR_TYPE
 import { awaitWagmiStorageHydration } from "./storage";
 import { createWagmiBridgeController } from "./sync";
 
-class FakeProvider extends EventEmitter {
-  accounts = ["0x1111111111111111111111111111111111111111"];
-
-  chainId = "0x1";
-
-  async request({ method }: { method: string }) {
-    if (method === "eth_accounts") return this.accounts;
-    if (method === "eth_chainId") return this.chainId;
-    if (method === "eth_requestAccounts") throw new Error("eth_requestAccounts should not be used");
-    throw new Error(`Unhandled method: ${method}`);
-  }
-}
+const signer = { account: { address: "0x1111111111111111111111111111111111111111" }, chain: { id: 1 } } as never;
 
 const ethereum: CustomChainConfig = {
   chainNamespace: CHAIN_NAMESPACES.EIP155,
@@ -87,15 +74,14 @@ describe("createWeb3AuthWagmiConfig storage hydration", () => {
       },
     });
 
-    const provider = new FakeProvider();
-    const providerRef = { current: provider as never };
     const originRef = { current: null as DisconnectOrigin };
 
     const config = createWeb3AuthWagmiConfig({
       chains: [ethereum],
       preferredChainId: "0x1",
       configOverrides: { storage },
-      getProvider: () => providerRef.current,
+      getSigner: () => signer,
+      switchChain: async () => undefined,
       getDisconnectOrigin: () => originRef.current,
       setDisconnectOrigin: (origin) => {
         originRef.current = origin;
@@ -112,8 +98,7 @@ describe("createWeb3AuthWagmiConfig storage hydration", () => {
     const bridge = createWagmiBridgeController(config, originRef);
     const syncPromise = bridge.sync({
       shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
+      signer,
     });
 
     // Release delayed storage while sync is waiting on hydration, then finish bind.
@@ -176,12 +161,12 @@ describe("createWeb3AuthWagmiConfig storage hydration", () => {
       },
     });
 
-    const provider = new FakeProvider();
     const config = createWeb3AuthWagmiConfig({
       chains: [ethereum],
       preferredChainId: "0x1",
       configOverrides: { storage },
-      getProvider: () => provider as never,
+      getSigner: () => signer,
+      switchChain: async () => undefined,
       getDisconnectOrigin: () => null,
       setDisconnectOrigin: () => undefined,
       onWagmiDisconnect: async () => undefined,

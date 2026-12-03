@@ -123,6 +123,7 @@ export interface IWeb3Auth {
   refreshToken: string | null;
   init: () => Promise<void>;
   connectTo: (params: SdkLoginParams) => Promise<WalletResult | null>;
+  switchChain: (params: { chainId: string }) => Promise<void>;
   logout: () => Promise<void>;
   userInfo: () => State["userInfo"];
   getAccessToken: () => Promise<string>;

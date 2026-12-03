@@ -1,76 +1,60 @@
-import { ChainNotConfiguredError, createConnector, type CreateConnectorFn, ProviderNotFoundError } from "@wagmi/core";
+import { ChainNotConfiguredError, ConnectorNotConnectedError, createConnector, type CreateConnectorFn, ProviderNotFoundError } from "@wagmi/core";
 import { WEB3AUTH_CONNECTOR_ID } from "@web3auth/no-modal";
-import type { Address, EIP1193Provider } from "viem";
-import { getAddress, isAddress, numberToHex, SwitchChainError, UserRejectedRequestError } from "viem";
+import { type Address, getAddress, isAddress, SwitchChainError, UserRejectedRequestError } from "viem";
 
 import { log } from "../../base/loglevel";
+import type { EvmSigner } from "../../types/interface";
 import { DISCONNECT_ORIGIN, type DisconnectOrigin, WEB3AUTH_CONNECTOR_NAME, WEB3AUTH_CONNECTOR_TYPE } from "./constants";
 
 export { WEB3AUTH_CONNECTOR_ID };
 export type { DisconnectOrigin } from "./constants";
 
 export type Web3AuthConnectorParams = {
-  getProvider: () => EIP1193Provider | null | undefined;
+  getSigner: () => EvmSigner | null | undefined;
+  switchChain: (chainId: number) => Promise<void>;
   getDisconnectOrigin?: () => DisconnectOrigin;
   setDisconnectOrigin?: (origin: DisconnectOrigin) => void;
   onWagmiDisconnect?: () => Promise<void>;
 };
-
-type ProviderWithEvents = EIP1193Provider & {
-  on?(event: string, listener: (...args: never[]) => void): void;
-  removeListener?(event: string, listener: (...args: never[]) => void): void;
-};
-
-function normalizeAccounts(accounts: string[]): Address[] {
-  if (accounts.length === 0) {
-    throw new Error("No accounts returned by Web3Auth provider");
-  }
-  return accounts.map((account) => getAddress(account));
-}
 
 function parseChainId(chainId: string | number): number {
   if (typeof chainId === "number") return chainId;
   return Number.parseInt(chainId, 16);
 }
 
+/** Reads the address and chain id that wagmi binds to. */
+export function signerBinding(signer: EvmSigner): { address: Address; chainId: number } {
+  const address = signer.account?.address;
+  const chainId = signer.chain?.id;
+  if (!address || !isAddress(address) || chainId === undefined) throw new ConnectorNotConnectedError();
+  return { address: getAddress(address), chainId };
+}
+
 export function createWeb3AuthConnector(params: Web3AuthConnectorParams): CreateConnectorFn {
-  const { getProvider, getDisconnectOrigin, setDisconnectOrigin, onWagmiDisconnect } = params;
+  const { getSigner, switchChain, getDisconnectOrigin, setDisconnectOrigin, onWagmiDisconnect } = params;
 
-  let accountsChanged: ((accounts: string[]) => void) | undefined;
-  let chainChanged: ((chainId: string) => void) | undefined;
-  let disconnectListener: ((error?: Error) => void) | undefined;
-  let boundProvider: ProviderWithEvents | null = null;
-
-  const removeProviderListeners = () => {
-    if (boundProvider) {
-      if (accountsChanged) boundProvider.removeListener?.("accountsChanged", accountsChanged as never);
-      if (chainChanged) boundProvider.removeListener?.("chainChanged", chainChanged as never);
-      if (disconnectListener) boundProvider.removeListener?.("disconnect", disconnectListener as never);
-    }
-    accountsChanged = undefined;
-    chainChanged = undefined;
-    disconnectListener = undefined;
-    boundProvider = null;
+  const requireSigner = (): EvmSigner => {
+    const signer = getSigner();
+    if (!signer) throw new ConnectorNotConnectedError();
+    return signer;
   };
 
   return createConnector((config) => ({
     id: WEB3AUTH_CONNECTOR_ID,
     name: WEB3AUTH_CONNECTOR_NAME,
     type: WEB3AUTH_CONNECTOR_TYPE,
+    // The signer signs locally and has no EIP-1193 provider; wagmi actions use getClient.
     async getProvider() {
-      const provider = getProvider() as ProviderWithEvents | null | undefined;
-      if (!provider) throw new ProviderNotFoundError();
-      return provider;
+      throw new ProviderNotFoundError();
+    },
+    async getClient() {
+      return requireSigner() as never;
     },
     async getAccounts() {
-      const provider = await this.getProvider();
-      const accounts = (await provider.request({ method: "eth_accounts" })) as string[];
-      return normalizeAccounts(accounts);
+      return [signerBinding(requireSigner()).address];
     },
     async getChainId() {
-      const provider = await this.getProvider();
-      const chainId = (await provider.request({ method: "eth_chainId" })) as string;
-      return parseChainId(chainId);
+      return signerBinding(requireSigner()).chainId;
     },
     async isAuthorized() {
       try {
@@ -81,48 +65,20 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
       }
     },
     async connect({ withCapabilities } = {}) {
-      const provider = await this.getProvider();
       // Existing Web3Auth sessions are already authorized; never prompt again.
-      const accounts = await this.getAccounts();
-      const chainId = await this.getChainId();
-
-      if (boundProvider && boundProvider !== provider) {
-        removeProviderListeners();
-      }
-      boundProvider = provider;
-
-      if (!accountsChanged) {
-        accountsChanged = this.onAccountsChanged.bind(this);
-        provider.on?.("accountsChanged", accountsChanged as never);
-      }
-      if (!chainChanged) {
-        chainChanged = this.onChainChanged.bind(this);
-        provider.on?.("chainChanged", chainChanged as never);
-      }
-      if (!disconnectListener) {
-        disconnectListener = this.onDisconnect.bind(this);
-        provider.on?.("disconnect", disconnectListener as never);
-      }
-
+      const { address, chainId } = signerBinding(requireSigner());
       return {
-        accounts: (withCapabilities ? accounts.map((address) => ({ address, capabilities: {} })) : accounts) as never,
+        accounts: (withCapabilities ? [{ address, capabilities: {} }] : [address]) as never,
         chainId,
       };
     },
     async disconnect() {
       const origin = getDisconnectOrigin?.() ?? null;
-      if (origin === DISCONNECT_ORIGIN.WEB3AUTH) {
-        removeProviderListeners();
-        return;
-      }
+      if (origin === DISCONNECT_ORIGIN.WEB3AUTH) return;
 
       setDisconnectOrigin?.(DISCONNECT_ORIGIN.WAGMI);
       try {
         if (onWagmiDisconnect) await onWagmiDisconnect();
-        // Only tear down listeners after logout succeeds. Wagmi clears its
-        // connection only when disconnect() resolves; a rejected logout must
-        // leave listeners intact so the still-connected session stays live.
-        removeProviderListeners();
         queueMicrotask(() => {
           if (getDisconnectOrigin?.() === DISCONNECT_ORIGIN.WAGMI) setDisconnectOrigin?.(null);
         });
@@ -132,19 +88,16 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
       }
     },
     async switchChain({ chainId }) {
-      const provider = await this.getProvider();
       const chain = config.chains.find((item) => item.id === chainId);
       if (!chain) throw new ChainNotConfiguredError();
 
       try {
-        await provider.request({
-          method: "wallet_switchEthereumChain",
-          params: [{ chainId: numberToHex(chainId) }],
-        });
-        const currentChainId = await this.getChainId();
-        if (currentChainId !== chainId) {
+        await switchChain(chainId);
+        const binding = signerBinding(requireSigner());
+        if (binding.chainId !== chainId) {
           throw new SwitchChainError(new Error(`Failed to switch to chain ${chainId}`));
         }
+        config.emitter.emit("change", { accounts: [binding.address], chainId });
         return chain;
       } catch (error) {
         const err = error as { code?: number };
@@ -168,7 +121,6 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
       config.emitter.emit("change", { chainId: parseChainId(chainId) });
     },
     onDisconnect() {
-      removeProviderListeners();
       config.emitter.emit("disconnect");
     },
   }));

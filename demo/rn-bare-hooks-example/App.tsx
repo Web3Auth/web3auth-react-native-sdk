@@ -20,7 +20,7 @@ import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import React, { useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import { createPublicClient, custom, formatEther } from "viem";
+import { createPublicClient, formatEther, http } from "viem";
 
 import { getWeb3AuthConfig } from "./web3authConfig";
 
@@ -73,7 +73,7 @@ function HomeScreen({ useAccountAbstraction, onToggleAA }: HomeScreenProps) {
       uiConsole("signer not set");
       return;
     }
-    const publicClient = createPublicClient({ transport: custom(connection.provider) });
+    const publicClient = createPublicClient({ chain: connection.signer.chain, transport: http() });
     const address = connection.signer.account.address;
     const balance = formatEther(await publicClient.getBalance({ address }));
     uiConsole(balance);

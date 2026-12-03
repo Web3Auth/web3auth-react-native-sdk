@@ -1,6 +1,5 @@
-import { EventEmitter } from "events";
-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type Config, getConnections, switchChain } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
 import { createElement, useEffect, useState } from "react";
 import TestRenderer, { act } from "react-test-renderer";
@@ -21,18 +20,9 @@ const ethereum: CustomChainConfig = {
   logo: "https://images.web3auth.io/eth.svg",
 };
 
-class FakeProvider extends EventEmitter {
-  accounts = ["0x1111111111111111111111111111111111111111"];
+const sepolia: CustomChainConfig = { ...ethereum, chainId: "0xaa36a7", rpcTarget: "https://rpc.sepolia.org", displayName: "Sepolia" };
 
-  chainId = "0x1";
-
-  async request({ method }: { method: string }) {
-    if (method === "eth_accounts") return this.accounts;
-    if (method === "eth_chainId") return this.chainId;
-    if (method === "eth_requestAccounts") throw new Error("eth_requestAccounts should not be used");
-    throw new Error(`Unhandled method: ${method}`);
-  }
-}
+const signer = { account: { address: "0x1111111111111111111111111111111111111111" }, chain: { id: 1 } };
 
 const useWeb3AuthMock = vi.hoisted(() => vi.fn());
 
@@ -42,14 +32,15 @@ vi.mock("../hooks/useWeb3Auth", () => ({
 
 import { WagmiProvider } from "./provider";
 
-function createFakeWeb3Auth(provider: FakeProvider | null, connected: boolean) {
+function createFakeWeb3Auth(withEvmConnection: boolean, connected: boolean) {
   return {
-    configuredChains: [ethereum],
+    configuredChains: [ethereum, sepolia],
     currentChainId: "0x1",
     connected,
     setAnalyticsProperties: vi.fn(),
     logout: vi.fn(async () => undefined),
-    connection: provider ? { chainNamespace: CHAIN_NAMESPACES.EIP155, provider, signer: {} } : null,
+    switchChain: vi.fn(async () => undefined),
+    connection: withEvmConnection ? { chainNamespace: CHAIN_NAMESPACES.EIP155, provider: {}, signer } : null,
   };
 }
 
@@ -75,8 +66,7 @@ describe("WagmiProvider", () => {
   });
 
   it("binds a connected EVM Web3Auth session into wagmi", async () => {
-    const provider = new FakeProvider();
-    const web3Auth = createFakeWeb3Auth(provider, true);
+    const web3Auth = createFakeWeb3Auth(true, true);
     useWeb3AuthMock.mockImplementation((): Partial<IUseWeb3Auth> => ({
       web3Auth: web3Auth as never,
       isInitialized: true,
@@ -117,13 +107,57 @@ describe("WagmiProvider", () => {
     expect(web3Auth.setAnalyticsProperties).toHaveBeenCalledWith({ wagmi_enabled: true });
   });
 
-  it("does not bind a Solana session", async () => {
-    const web3Auth = createFakeWeb3Auth(null, true);
+  it("switches chain through Web3Auth with the configured hex chain id", async () => {
+    const web3Auth = createFakeWeb3Auth(true, true);
+    web3Auth.switchChain.mockImplementation(async () => {
+      web3Auth.connection = { chainNamespace: CHAIN_NAMESPACES.EIP155, provider: {}, signer: { ...signer, chain: { id: 11_155_111 } } };
+    });
     useWeb3AuthMock.mockImplementation((): Partial<IUseWeb3Auth> => ({
       web3Auth: web3Auth as never,
       isInitialized: true,
       isConnected: true,
-      connection: { chainNamespace: CHAIN_NAMESPACES.SOLANA, provider: new FakeProvider(), signer: {} } as never,
+      connection: web3Auth.connection as never,
+      isInitializing: false,
+      initError: null,
+      isAuthorized: true,
+      accessToken: null,
+    }));
+
+    const probe: { config?: Config } = {};
+    function ConfigProbe(): null {
+      const config = useConfig();
+      useEffect(() => {
+        probe.config = config;
+      }, [config]);
+      return null;
+    }
+
+    await act(async () => {
+      TestRenderer.create(
+        createElement(QueryClientProvider, { client: new QueryClient() }, createElement(WagmiProvider, null, createElement(ConfigProbe)))
+      );
+    });
+    await vi.waitFor(() => expect(probe.config?.state.status).toBe("connected"));
+
+    await act(async () => {
+      await switchChain(probe.config!, { chainId: 11_155_111 });
+    });
+
+    expect(web3Auth.switchChain).toHaveBeenCalledWith({ chainId: "0xaa36a7" });
+    expect(getConnections(probe.config!)[0]?.chainId).toBe(11_155_111);
+  });
+
+  it("does not bind a Solana session", async () => {
+    const web3Auth = createFakeWeb3Auth(false, true);
+    useWeb3AuthMock.mockImplementation((): Partial<IUseWeb3Auth> => ({
+      web3Auth: web3Auth as never,
+      isInitialized: true,
+      isConnected: true,
+      connection: {
+        chainNamespace: CHAIN_NAMESPACES.SOLANA,
+        provider: {},
+        signer: { address: "So11111111111111111111111111111111111111112" },
+      } as never,
       isInitializing: false,
       initError: null,
       isAuthorized: true,

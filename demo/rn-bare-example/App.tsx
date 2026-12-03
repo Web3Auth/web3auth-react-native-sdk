@@ -5,7 +5,7 @@ import * as WebBrowser from "expo-web-browser";
 import React, { useEffect, useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { MMKVLoader, useMMKVStorage } from "react-native-mmkv-storage";
-import { createPublicClient, custom, formatEther } from "viem";
+import { createPublicClient, formatEther, http } from "viem";
 // IMP END - Quick Start
 
 const scheme = "web3authrnexample"; // Or your desired app redirection scheme
@@ -136,7 +136,7 @@ export default function App() {
       return;
     }
     setConsole("Fetching balance");
-    const publicClient = createPublicClient({ transport: custom(connection.provider) });
+    const publicClient = createPublicClient({ chain: connection.signer.chain, transport: http() });
     const address = connection.signer.account.address;
     const balance = formatEther(await publicClient.getBalance({ address }));
     uiConsole(balance);
