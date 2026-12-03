@@ -10,7 +10,6 @@
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
     "@react-native-async-storage/async-storage": "2.2.0",
-    "@web3auth/account-abstraction-provider": "^9.7.0",
     "@web3auth/react-native-sdk": "file:../../web3auth-react-native-sdk-10.0.0.tgz",
     "expo": "^58.0.0",
     "expo-constants": "~58.0.16",
