@@ -22,7 +22,7 @@ function parseChainId(chainId: string | number): number {
   return Number.parseInt(chainId, 16);
 }
 
-const SIGNER_ACTIONS = ["sendTransaction", "signMessage", "signTypedData", "writeContract"] as const;
+const SIGNER_ACTIONS = ["sendTransaction", "signMessage", "signTypedData", "writeContract", "sendCalls", "getCallsStatus"] as const;
 
 /**
  * wagmi actions forward `account` as an address, and viem sends a request for an address account to the RPC node.

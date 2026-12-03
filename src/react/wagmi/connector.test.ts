@@ -1,4 +1,4 @@
-import { connect, createConfig, getWalletClient, http, sendTransaction, signMessage } from "@wagmi/core";
+import { connect, createConfig, getWalletClient, http, sendCalls, sendTransaction, signMessage } from "@wagmi/core";
 import { mainnet, sepolia } from "@wagmi/core/chains";
 import { createWalletClient, recoverMessageAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -89,6 +89,25 @@ describe("createWeb3AuthConnector", () => {
       "0xabc"
     );
     expect(sendTransactionMock.mock.calls.map(([args]) => args.account)).toEqual([signer.account, signer.account]);
+  });
+
+  it("keeps the signer's batch call actions after wagmi extends the client with walletActions", async () => {
+    const sendCallsMock = vi.fn<(args: { account?: unknown }) => Promise<{ id: string }>>(async () => ({ id: "0xcalls" }));
+    const getCallsStatusMock = vi.fn<(args: { id: string }) => Promise<{ status: string }>>(async () => ({ status: "success" }));
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") }).extend(() => ({
+      sendCalls: sendCallsMock,
+      getCallsStatus: getCallsStatusMock,
+    }));
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
+
+    const walletClient = await getWalletClient(config);
+    await expect(walletClient.sendCalls({ account: LOCAL_ACCOUNT.address, calls: [{ to: LOCAL_ACCOUNT.address }] })).resolves.toEqual({
+      id: "0xcalls",
+    });
+    await expect(sendCalls(config, { account: LOCAL_ACCOUNT.address, calls: [{ to: LOCAL_ACCOUNT.address }] })).resolves.toEqual({ id: "0xcalls" });
+    await expect(walletClient.getCallsStatus({ id: "0xcalls" })).resolves.toEqual({ status: "success" });
+    expect(sendCallsMock.mock.calls.map(([args]) => args.account)).toEqual([signer.account, signer.account]);
   });
 
   it("throws when no signer is available", async () => {

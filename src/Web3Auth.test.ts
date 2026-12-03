@@ -34,6 +34,7 @@ type Internals = {
   projectConfig: Record<string, unknown>;
   state: Record<string, unknown>;
   initWalletServicesConfig: (projectConfig: Record<string, unknown>) => void;
+  clearLocalSessionState: () => Promise<void>;
 };
 
 function deferred<T>() {
@@ -180,6 +181,25 @@ describe("Web3Auth.switchChain", () => {
     expect(buildWalletMock).toHaveBeenCalledTimes(1);
     expect(onUpdated).toHaveBeenCalledTimes(1);
     expect(web3Auth.connection).toEqual(evmBuild(sepolia));
+  });
+
+  it("starts a new switch after logout instead of returning the cancelled one", async () => {
+    const { web3Auth, internals } = createWeb3Auth({ connected: true });
+    const slow = deferred<ReturnType<typeof evmBuild>>();
+    buildWalletMock.mockImplementationOnce(() => slow.promise).mockImplementationOnce(async ({ chain }) => evmBuild(chain));
+
+    const cancelled = web3Auth.switchChain({ chainId: sepolia.chainId });
+    await internals.clearLocalSessionState();
+    internals.state = { ...internals.state, privKey: "11".repeat(32), currentChainId: mainnet.chainId };
+    internals._connection = evmBuild(mainnet);
+    internals.walletChainId = mainnet.chainId;
+
+    await web3Auth.switchChain({ chainId: sepolia.chainId });
+
+    expect(buildWalletMock).toHaveBeenCalledTimes(2);
+    expect(web3Auth.connection).toEqual(evmBuild(sepolia));
+    slow.resolve(evmBuild(sepolia));
+    await cancelled;
   });
 
   it("reports the active signer chain when the latest of overlapping switches fails", async () => {

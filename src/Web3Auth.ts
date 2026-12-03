@@ -1259,6 +1259,7 @@ class Web3Auth implements IWeb3Auth {
     this.currentSessionId = null;
     this.walletBuildId++;
     this.walletChainId = null;
+    this.pendingSwitch = null;
     this._connection = null;
     this._solanaWallet = null;
 
