@@ -1,4 +1,4 @@
-const { getDefaultConfig } = require("@react-native/metro-config");
+const { getDefaultConfig } = require("expo/metro-config");
 const { withWeb3Auth } = require("@web3auth/react-native-sdk/metro-config");
 
 const config = getDefaultConfig(__dirname);

@@ -7,7 +7,6 @@ import { keccak256, Torus, TorusKey, VerifierParams } from "@toruslabs/torus.js"
 import {
   AUTH_ACTIONS,
   AUTH_CONNECTION,
-  AuthConnectionConfig,
   type AuthRequestPayload,
   AuthUserInfo,
   type BaseLoginParams,
@@ -300,8 +299,9 @@ class Web3Auth implements IWeb3Auth {
   }
 
   on(event: "connected" | "disconnected", listener: () => void): this {
-    if (!this._listeners.has(event)) this._listeners.set(event, new Set());
-    this._listeners.get(event).add(listener);
+    const listeners = this._listeners.get(event) ?? new Set<() => void>();
+    this._listeners.set(event, listeners);
+    listeners.add(listener);
     return this;
   }
 
@@ -352,7 +352,7 @@ class Web3Auth implements IWeb3Auth {
       this.initCachedChainId();
       this.initWalletServicesConfig(this.projectConfig);
       this.initSessionTimeConfig(this.projectConfig);
-      this.options.originData = merge(clonedeep(this.projectConfig.whitelist.signed_urls), this.options.originData);
+      this.options.originData = merge(clonedeep(this.projectConfig.whitelist?.signed_urls), this.options.originData);
       this.options.authConnectionConfig = unionBy(
         this.projectConfig.embeddedWalletAuth ?? [],
         this.options.authConnectionConfig ?? [],
@@ -447,11 +447,11 @@ class Web3Auth implements IWeb3Auth {
     try {
       const dataObject: Omit<AuthRequestPayload, "options"> & {
         options: SdkInitParams & {
-          chains: ChainsConfig;
+          chains?: ChainsConfig;
           chainId: string;
-          embeddedWalletAuth?: AuthConnectionConfig;
+          embeddedWalletAuth?: ProjectConfig["embeddedWalletAuth"];
           externalWalletAuth?: ProjectConfig["externalWalletAuth"];
-          accountAbstractionConfig: AccountAbstractionMultiChainConfig;
+          accountAbstractionConfig?: AccountAbstractionMultiChainConfig;
         };
       } = {
         actionType: AUTH_ACTIONS.LOGIN,
@@ -521,10 +521,10 @@ class Web3Auth implements IWeb3Auth {
     try {
       const dataObject: Omit<AuthRequestPayload, "options"> & {
         options: SdkInitParams & {
-          chains: ChainsConfig;
+          chains?: ChainsConfig;
           chainId: string;
-          accountAbstractionConfig: AccountAbstractionMultiChainConfig;
-          embeddedWalletAuth: AuthConnectionConfig;
+          accountAbstractionConfig?: AccountAbstractionMultiChainConfig | null;
+          embeddedWalletAuth?: ProjectConfig["embeddedWalletAuth"];
           externalWalletAuth?: ProjectConfig["externalWalletAuth"];
         };
       } = {
@@ -585,6 +585,7 @@ class Web3Auth implements IWeb3Auth {
         },
       });
 
+      if (requestResult === undefined) throw RequestError.fromCode(5000, "Request result is missing");
       return requestResult;
     } catch (e) {
       this.analytics.track({
@@ -605,7 +606,7 @@ class Web3Auth implements IWeb3Auth {
     }
     const generation = this.sessionGeneration;
     await this.refreshSession();
-    if (this.state.userInfo.isMfaEnabled) {
+    if (this.state.userInfo?.isMfaEnabled) {
       throw LoginError.mfaAlreadyEnabled();
     }
 
@@ -617,8 +618,10 @@ class Web3Auth implements IWeb3Auth {
     });
 
     try {
+      const authConnection = this.state.userInfo?.authConnection;
+      if (!authConnection) throw InitializationError.invalidParams("authConnection is required");
       const loginParams: SdkLoginParams = {
-        authConnection: this.state.userInfo?.authConnection,
+        authConnection,
         mfaLevel: MFA_LEVELS.MANDATORY,
         extraLoginOptions: {
           login_hint: this.state.userInfo?.userId,
@@ -669,7 +672,7 @@ class Web3Auth implements IWeb3Auth {
         },
       });
 
-      return Boolean(this.state.userInfo.isMfaEnabled);
+      return Boolean(this.state.userInfo?.isMfaEnabled);
     } catch (e) {
       this.analytics.track({
         event: ANALYTICS_EVENTS.MFA_ENABLEMENT_FAILED,
@@ -687,7 +690,7 @@ class Web3Auth implements IWeb3Auth {
     const generation = this.sessionGeneration;
     await this.refreshSession();
     // manageMFA requires MFA already enabled; use enableMFA() first when it is not.
-    if (!this.state.userInfo.isMfaEnabled) {
+    if (!this.state.userInfo?.isMfaEnabled) {
       throw LoginError.mfaNotEnabled();
     }
 
@@ -698,8 +701,10 @@ class Web3Auth implements IWeb3Auth {
       },
     });
     try {
+      const authConnection = this.state.userInfo?.authConnection;
+      if (!authConnection) throw InitializationError.invalidParams("authConnection is required");
       const loginParams: SdkLoginParams = {
-        authConnection: this.state.userInfo?.authConnection,
+        authConnection,
         mfaLevel: MFA_LEVELS.MANDATORY,
         extraLoginOptions: {
           login_hint: this.state.userInfo?.userId,
@@ -851,18 +856,22 @@ class Web3Auth implements IWeb3Auth {
 
     let connection: Connection | null = null;
     if (isSFA) {
+      const idToken = loginParams.idToken;
+      const authConnectionId = loginParams.authConnectionId;
+      if (!idToken) throw InitializationError.invalidParams("idToken is required");
+      if (!authConnectionId) throw InitializationError.invalidParams("authConnectionId is required");
       // Keep citadel sessionManager intact; SFA uses its own StorageManager on session-service.
       this.sfaSessionManager = this.createSfaSessionManager();
       if (loginParams.groupedAuthConnectionId) {
         const aggregateLoginParams: SdkLoginParams = {
           authConnection: AUTH_CONNECTION.CUSTOM,
           authConnectionId: loginParams.groupedAuthConnectionId,
-          idToken: loginParams.idToken,
+          idToken,
         };
         const subVerifierInfoArray: SubVerifierInfo[] = [
           {
-            verifier: loginParams.authConnectionId,
-            idToken: loginParams.idToken,
+            verifier: authConnectionId,
+            idToken,
           },
         ];
         connection = await this.connect(aggregateLoginParams, generation, subVerifierInfoArray);
@@ -886,10 +895,14 @@ class Web3Auth implements IWeb3Auth {
   protected initCachedChainId() {
     // init chainId using cached chainId if it exists and is valid, otherwise use the defaultChainId or the first chain
     const cachedChainId = this.currentChainId;
-    const isCachedChainIdValid = cachedChainId && this.options.chains.some((chain) => chain.chainId === cachedChainId);
+    const chains = this.options.chains;
+    if (!chains || chains.length === 0) throw InitializationError.invalidParams("chains are required");
+    const firstChain = chains[0];
+    if (!firstChain) throw InitializationError.invalidParams("chains are required");
+    const isCachedChainIdValid = cachedChainId && chains.some((chain) => chain.chainId === cachedChainId);
     if (this.options.defaultChainId && !isHexStrict(this.options.defaultChainId))
       throw InitializationError.invalidParams("Please provide a valid defaultChainId in constructor");
-    const currentChainId = isCachedChainIdValid ? cachedChainId : this.options.defaultChainId || this.options.chains[0].chainId;
+    const currentChainId = isCachedChainIdValid ? cachedChainId : this.options.defaultChainId || firstChain.chainId;
     this.updateState({ ...this.state, currentChainId });
   }
 
@@ -934,17 +947,20 @@ class Web3Auth implements IWeb3Auth {
     const is7702SmartAccount = this.options.accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702;
     if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
       // write a for loop over accountAbstractionConfig.chains and check if the chainId is valid
-      if (this.options.accountAbstractionConfig.chains.length === 0) {
+      const aaChains = this.options.accountAbstractionConfig.chains;
+      if (!aaChains || aaChains.length === 0) {
         log.error("Please configure chains for smart accounts on dashboard at https://dashboard.web3auth.io");
         throw InitializationError.invalidParams("Please configure chains for smart accounts on dashboard at https://dashboard.web3auth.io");
       }
-      for (const chain of this.options.accountAbstractionConfig.chains) {
-        if (!isHexStrict(chain.chainId)) {
-          log.error(`Please provide a valid chainId in accountAbstractionConfig.chains for chain ${chain.chainId}`);
-          throw InitializationError.invalidParams(`Please provide a valid chainId in accountAbstractionConfig.chains for chain ${chain.chainId}`);
+      for (const chain of aaChains) {
+        if (!chain || !isHexStrict(chain.chainId)) {
+          log.error(`Please provide a valid chainId in accountAbstractionConfig.chains for chain ${chain?.chainId}`);
+          throw InitializationError.invalidParams(`Please provide a valid chainId in accountAbstractionConfig.chains for chain ${chain?.chainId}`);
         }
+        const bundlerUrl = chain.bundlerConfig?.url;
         try {
-          new URL(chain.bundlerConfig?.url);
+          if (bundlerUrl === undefined) throw new TypeError("bundlerConfig.url is missing");
+          new URL(bundlerUrl);
         } catch (error) {
           log.error(`Please provide a valid bundlerConfig.url in accountAbstractionConfig.chains for chain ${chain.chainId}`, error);
           throw InitializationError.invalidParams(
@@ -979,7 +995,7 @@ class Web3Auth implements IWeb3Auth {
 
     // merge smart account config from project config with core options, core options will take precedence over project config
     const { walletScope, eipStandard, ...configWithoutWalletScope } = (projectConfig?.smartAccounts || {}) as SmartAccountsConfig;
-    const aaChainMap = new Map<string, AccountAbstractionMultiChainConfig["chains"][number]>();
+    const aaChainMap = new Map<string, NonNullable<AccountAbstractionMultiChainConfig["chains"]>[number]>();
     const allAaChains = [...(configWithoutWalletScope?.chains || []), ...(this.options.accountAbstractionConfig?.chains || [])];
     for (const chain of allAaChains) {
       const existingChain = aaChainMap.get(chain.chainId);
@@ -987,12 +1003,13 @@ class Web3Auth implements IWeb3Auth {
       else aaChainMap.set(chain.chainId, { ...existingChain, ...chain });
     }
 
+    const mergedAaConfig = deepmerge(configWithoutWalletScope || {}, this.options.accountAbstractionConfig || {});
     this.options.accountAbstractionConfig =
       this.options.accountAbstractionConfig === null
         ? undefined
         : {
-            smartAccountEipStandard: eipStandard,
-            ...deepmerge(configWithoutWalletScope || {}, this.options.accountAbstractionConfig || {}),
+            ...mergedAaConfig,
+            smartAccountEipStandard: mergedAaConfig.smartAccountEipStandard !== undefined ? mergedAaConfig.smartAccountEipStandard : eipStandard,
             chains: Array.from(aaChainMap.values()),
           };
 
@@ -1041,10 +1058,12 @@ class Web3Auth implements IWeb3Auth {
     }
 
     const commonProvider = this.commonJRPCProvider;
+    const chain = this.currentChain;
+    if (!chain) throw InitializationError.invalidParams("current chain is required");
     const eoaProvider = new EthereumPrivateKeyProvider({
       config: {
         keyExportEnabled: this.projectConfig?.enableKeyExport,
-        chainConfig: this.currentChain,
+        chainConfig: chain,
       },
     });
     await eoaProvider.setupProvider(privateKey);
@@ -1057,11 +1076,13 @@ class Web3Auth implements IWeb3Auth {
       // EIP-7702 uses EOA + 5792/7702 RPC only; skip ERC-4337 AA provider wrapping
       if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
         const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((chain) => chain.chainId) || []);
+        const configuredChains = this.options.chains;
+        if (!configuredChains) throw InitializationError.invalidParams("chains are required");
         ethereumProvider = await accountAbstractionProvider({
           accountAbstractionConfig: this.options.accountAbstractionConfig,
           provider: eoaProvider,
-          chain: this.currentChain,
-          chains: this.options.chains.filter((chain) => aaChainIds.has(chain.chainId)),
+          chain,
+          chains: configuredChains.filter((configuredChain) => aaChainIds.has(configuredChain.chainId)),
         });
       }
     }
@@ -1113,6 +1134,7 @@ class Web3Auth implements IWeb3Auth {
     const isKeyExportEnabled = this.options.walletServicesConfig?.enableKeyExport ?? enableKeyExport ?? true;
     this.options.walletServicesConfig = {
       ...this.options.walletServicesConfig,
+      loginMode: this.options.walletServicesConfig?.loginMode ?? "embed",
       confirmationStrategy,
       whiteLabel: {
         ...whiteLabel,
@@ -1124,10 +1146,10 @@ class Web3Auth implements IWeb3Auth {
   }
 
   protected async setupCommonJRPCProvider() {
-    const provider = await CommonJRPCProvider.getProviderInstance({
-      chain: this.currentChain,
-      chains: this.options.chains,
-    });
+    const chain = this.currentChain;
+    const chains = this.options.chains;
+    if (!chain || !chains) throw InitializationError.invalidParams("chain config is required");
+    const provider = await CommonJRPCProvider.getProviderInstance({ chain, chains });
     provider.on("chainChanged", this.onProviderChainChanged);
     this.commonJRPCProvider = provider;
   }
@@ -1360,20 +1382,24 @@ class Web3Auth implements IWeb3Auth {
    * @returns The connected user information.
    */
   private async connect(loginParams: SdkLoginParams, generation: number, subVerifierInfoArray?: SubVerifierInfo[]): Promise<Connection | null> {
+    const { idToken, authConnectionId } = loginParams;
+    if (!idToken) throw InitializationError.invalidParams("idToken is required");
+    if (!authConnectionId) throw InitializationError.invalidParams("authConnectionId is required");
     const torusKey = await this.getTorusKey(loginParams, subVerifierInfoArray);
     const privateKey = torusKey.finalKeyData?.privKey ?? torusKey.oAuthKeyData?.privKey;
-    const decodedUserInfo = jwtDecode<JwtPayload & { email?: string; name?: string; nickname?: string; picture?: string; user_id?: string }>(
-      loginParams.idToken
-    );
+    if (!privateKey) throw LoginError.loginFailed("final private key not found");
+    const decodedUserInfo = jwtDecode<JwtPayload & { email?: string; name?: string; nickname?: string; picture?: string; user_id?: string }>(idToken);
+    const userId = decodedUserInfo.user_id;
+    if (!userId) throw InitializationError.invalidParams("user_id is required");
     const userInfo: AuthUserInfo = {
       email: decodedUserInfo.email,
       name: decodedUserInfo.name ?? decodedUserInfo.nickname,
       profileImage: decodedUserInfo.picture,
-      userId: decodedUserInfo.user_id,
-      authConnectionId: loginParams.authConnectionId,
+      userId,
+      authConnectionId,
       authConnection: AUTH_CONNECTION.CUSTOM,
       groupedAuthConnectionId: loginParams.groupedAuthConnectionId,
-      oAuthIdToken: loginParams.idToken,
+      oAuthIdToken: idToken,
     };
 
     const signatures = this.getSessionSignatures(torusKey.sessionData);
@@ -1414,16 +1440,20 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private async getTorusKey(loginParams: SdkLoginParams, subVerifierInfoArray?: SubVerifierInfo[]) {
-    const userId = this.getUserIdFromJWT(loginParams.idToken);
+    const idToken = loginParams.idToken;
+    const authConnectionId = loginParams.authConnectionId;
+    const authConnection = loginParams.authConnection;
+    if (!idToken) throw InitializationError.invalidParams("idToken is required");
+    if (!authConnectionId) throw InitializationError.invalidParams("authConnectionId is required");
+    if (!authConnection) throw InitializationError.invalidParams("authConnection is required");
+    const userId = this.getUserIdFromJWT(idToken);
     const { torusNodeEndpoints, torusNodePub, torusIndexes } = await this.fetchNodeDetails.getNodeDetails({
-      verifier: loginParams.authConnectionId,
+      verifier: authConnectionId,
       verifierId: userId,
     });
 
     // Hermes-safe recordId so torus.js uses /v1/auth/audit instead of generating one via crypto.randomUUID.
     const recordId = generateRecordId();
-    const authConnection = loginParams.authConnection;
-
     let retrieveSharesResponse: TorusKey;
 
     if (subVerifierInfoArray && subVerifierInfoArray.length > 0) {
@@ -1454,7 +1484,7 @@ class Web3Auth implements IWeb3Auth {
         endpoints: torusNodeEndpoints,
         nodePubkeys: torusNodePub,
         indexes: torusIndexes,
-        verifier: loginParams.authConnectionId,
+        verifier: authConnectionId,
         verifierParams: verifierParams,
         idToken: aggregateIdToken,
         recordId,
@@ -1468,9 +1498,9 @@ class Web3Auth implements IWeb3Auth {
         endpoints: torusNodeEndpoints,
         nodePubkeys: torusNodePub,
         indexes: torusIndexes,
-        verifier: loginParams.authConnectionId,
+        verifier: authConnectionId,
         verifierParams: verifierParams,
-        idToken: loginParams.idToken,
+        idToken,
         recordId,
         authConnection,
       });
@@ -1495,7 +1525,9 @@ class Web3Auth implements IWeb3Auth {
 
   private setCurrentChain(chainId: string) {
     if (chainId === this.currentChainId) return;
-    const newChain = this.options.chains.find((chain) => chain.chainId === chainId);
+    const chains = this.options.chains;
+    if (!chains) throw InitializationError.invalidParams("chains are required");
+    const newChain = chains.find((chain) => chain.chainId === chainId);
     if (!newChain) throw InitializationError.invalidParams(`Invalid chainId: ${chainId}`);
     this.updateState({ ...this.state, currentChainId: chainId });
   }
@@ -1600,13 +1632,19 @@ class Web3Auth implements IWeb3Auth {
     if (manager !== this.sessionManager || sessionId !== this.currentSessionId) throw LoginError.userNotLoggedIn();
   }
 
+  private requireStorageServerUrl(): string {
+    const storageServerUrl = this.options.storageServerUrl;
+    if (!storageServerUrl) throw InitializationError.invalidParams("storageServerUrl is required");
+    return storageServerUrl;
+  }
+
   private async createLoginSession(loginId: Hex, data: AuthRequestPayload, timeout = 600): Promise<Hex> {
     if (!this.sessionManager) throw InitializationError.notInitialized();
 
     // Login payload staging still uses session-service until auth-service migrates that storage.
     const isSFA = await this.checkIsSFAFromStorage();
     const loginSessionMgr = new StorageManager<AuthRequestPayload>({
-      sessionServerBaseUrl: this.options.storageServerUrl,
+      sessionServerBaseUrl: this.requireStorageServerUrl(),
       sessionTime: timeout, // each login key must be used with 10 mins (might be used at the end of popup redirect)
       sessionId: loginId,
       sessionNamespace: isSFA ? "sfa" : undefined,
@@ -1659,10 +1697,12 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private createSessionManager(logoutSnapshot?: IStorageAdapter): AuthSessionManager<AuthSessionData> {
+    const citadelServerUrl = this.options.citadelServerUrl;
+    if (!citadelServerUrl) throw InitializationError.invalidParams("citadelServerUrl is required");
     const storage = logoutSnapshot ?? this.storageAdapter;
     return new AuthSessionManager({
       storageKeyPrefix: this.sessionKeyPrefix,
-      apiClientConfig: { baseURL: this.options.citadelServerUrl },
+      apiClientConfig: { baseURL: citadelServerUrl },
       storage: { sessionId: storage, accessToken: storage, refreshToken: storage, idToken: storage },
       accessTokenProvider: logoutSnapshot ? undefined : this.options.accessTokenProvider,
     });
@@ -1670,7 +1710,7 @@ class Web3Auth implements IWeb3Auth {
 
   private createSfaSessionManager(): StorageManager<AuthSessionData> {
     return new StorageManager({
-      sessionServerBaseUrl: this.options.storageServerUrl,
+      sessionServerBaseUrl: this.requireStorageServerUrl(),
       sessionTime: this.options.sessionTime,
       sessionNamespace: "sfa",
     });
@@ -1687,12 +1727,13 @@ class Web3Auth implements IWeb3Auth {
 
   private async saveSessionShare(): Promise<void> {
     const alias = this.outgoingShareFromUser;
-    if (!alias) return;
+    const dappShare = this.state.userInfo?.dappShare;
+    if (!alias || !dappShare) return;
     const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
     const previousAlias = await this.cleanupStorage.get(ownerKey);
     if (this.isShareAlias(previousAlias) && previousAlias !== alias) await this.storageAdapter.remove(previousAlias);
     await this.cleanupStorage.set(ownerKey, alias);
-    await this.storageAdapter.set(alias, this.state.userInfo.dappShare);
+    await this.storageAdapter.set(alias, dappShare);
   }
 
   private async clearOwnedSessionShare(owner: PromiseSettledResult<string | null>): Promise<void> {

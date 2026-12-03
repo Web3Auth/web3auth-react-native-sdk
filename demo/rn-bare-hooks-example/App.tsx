@@ -1,7 +1,6 @@
 // Web3Auth setup - must be imported first before any other imports
 import "@web3auth/react-native-sdk/setup";
 
-import * as WebBrowser from "@toruslabs/react-native-web-browser";
 import {
   AUTH_CONNECTION,
   useAccessToken,
@@ -17,9 +16,10 @@ import {
   useWeb3AuthUser,
   Web3AuthProvider,
 } from "@web3auth/react-native-sdk";
+import * as SecureStore from "expo-secure-store";
+import * as WebBrowser from "expo-web-browser";
 import React, { useState } from "react";
 import { Button, Dimensions, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import EncryptedStorage from "react-native-encrypted-storage";
 import { createPublicClient, createWalletClient, custom, formatEther } from "viem";
 
 import { getWeb3AuthConfig } from "./web3authConfig";
@@ -151,7 +151,7 @@ export default function App() {
     <Web3AuthProvider
       key={String(useAccountAbstraction)}
       webBrowser={WebBrowser}
-      storage={EncryptedStorage}
+      storage={SecureStore}
       config={getWeb3AuthConfig(useAccountAbstraction)}
     >
       <HomeScreen useAccountAbstraction={useAccountAbstraction} onToggleAA={setUseAccountAbstraction} />

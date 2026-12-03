@@ -4,7 +4,7 @@ import { encryptData, hexToBytes } from "@toruslabs/metadata-helpers";
 import { AuthSessionManager, STORAGE_KEYS, StorageManager } from "@toruslabs/session-manager";
 import { AUTH_CONNECTION, BUILD_ENV, WEB3AUTH_NETWORK } from "@web3auth/auth";
 import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { CLEANUP_STORAGE_KEYS, deriveStorageNamespace, SESSION_STORAGE_KEYS } from "./session/storageScope";
 import type { AuthUserInfo, SdkLoginParams } from "./types/interface";
@@ -159,7 +159,7 @@ function fixture(verifier = "individual") {
 function mockHostedUser(groupedAuthConnectionId = "") {
   vi.spyOn(AuthSessionManager.prototype, "authorize").mockResolvedValue({
     privKey: "mock-key",
-    userInfo: { authConnectionId: "individual", groupedAuthConnectionId, dappShare: "mock-share" } as AuthUserInfo,
+    userInfo: { authConnection: AUTH_CONNECTION.CUSTOM, authConnectionId: "individual", groupedAuthConnectionId, dappShare: "mock-share" } as AuthUserInfo,
   });
 }
 
@@ -970,13 +970,13 @@ describe("scoped local session cleanup", () => {
     else await expect(sdk.manageMFA()).resolves.toBeUndefined();
     expect(invalidate).toHaveBeenCalledOnce();
     expect(hostedAuthorize).toHaveBeenCalledOnce();
-    expect(sdk.userInfo().isMfaEnabled).toBe(true);
+    expect(sdk.userInfo()?.isMfaEnabled).toBe(true);
     expect(values.has(nativeKey(SESSION_STORAGE_KEYS.IS_SFA))).toBe(false);
     expect(values.has(nativeKey(SESSION_STORAGE_KEYS.SFA_SESSION_ID))).toBe(false);
     const restarted = newSdk();
     await restarted.init();
     expect(restarted.connected).toBe(true);
-    expect(restarted.userInfo().isMfaEnabled).toBe(true);
+    expect(restarted.userInfo()?.isMfaEnabled).toBe(true);
     expect(sfaAuthorize).toHaveBeenCalledOnce();
     await restarted.logout();
     expect(values).toEqual(sentinels);

@@ -35,6 +35,8 @@ In React Native, you have the choice to use one of the following workflows:
 
 ## ⚡ Installation
 
+The SDK requires React Native 0.87 or newer and React 19.2.3 or newer. For Expo, use SDK 58 or newer.
+
 ```sh
 npm install @web3auth/react-native-sdk
 ```
@@ -43,8 +45,11 @@ Install the workflow-specific browser and secure storage packages next.
 
 ### Bare workflow dependencies
 
+Bare apps use the Expo browser and secure storage modules. Install Expo modules first ([guide](https://docs.expo.dev/bare/installing-expo-modules/)). This raises the iOS deployment target to 16.4.
+
 ```sh
-npm install @toruslabs/react-native-web-browser react-native-encrypted-storage
+npx install-expo-modules@latest
+npx expo install expo-web-browser expo-secure-store
 npm install --save-optional react-native-quick-crypto
 ```
 
@@ -203,14 +208,14 @@ The SDK sends anonymous usage events to Segment so Web3Auth can improve reliabil
 
 **Defaults and controls:**
 
-| Option                   | Default      | Behavior                                                                 |
-| ------------------------ | ------------ | ------------------------------------------------------------------------ |
-| _(none)_                 | —            | Analytics **enabled**; uses the production Segment write key             |
-| `buildEnv: DEVELOPMENT`  | `PRODUCTION` | Uses the development Segment write key                                   |
-| `disableAnalytics: true` | `false`      | Suppress all identify/track calls                                        |
+| Option                   | Default      | Behavior                                                     |
+| ------------------------ | ------------ | ------------------------------------------------------------ |
+| _(none)_                 | —            | Analytics **enabled**; uses the production Segment write key |
+| `buildEnv: DEVELOPMENT`  | `PRODUCTION` | Uses the development Segment write key                       |
+| `disableAnalytics: true` | `false`      | Suppress all identify/track calls                            |
 
 ```js
-const web3auth = new Web3Auth(WebBrowser, EncryptedStorage, {
+const web3auth = new Web3Auth(WebBrowser, SecureStore, {
   clientId,
   network: WEB3AUTH_NETWORK.SAPPHIRE_MAINNET,
   redirectUrl: "web3authrnexample://auth",
@@ -328,15 +333,14 @@ Create a `Web3Auth` instance with your browser adapter, secure storage adapter, 
 
 ```js
 import "@web3auth/react-native-sdk/setup";
-
-import * as WebBrowser from "@toruslabs/react-native-web-browser";
 import Web3Auth, { AUTH_CONNECTION, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
-import EncryptedStorage from "react-native-encrypted-storage";
+import * as SecureStore from "expo-secure-store";
+import * as WebBrowser from "expo-web-browser";
 
 const scheme = "web3authrnexample";
 const redirectUrl = `${scheme}://auth`;
 
-const web3auth = new Web3Auth(WebBrowser, EncryptedStorage, {
+const web3auth = new Web3Auth(WebBrowser, SecureStore, {
   clientId,
   network: WEB3AUTH_NETWORK.SAPPHIRE_MAINNET,
   redirectUrl,
@@ -353,7 +357,6 @@ await web3auth.connectTo({
 
 ```js
 import "@web3auth/react-native-sdk/setup";
-
 import Web3Auth, { AUTH_CONNECTION, WEB3AUTH_NETWORK } from "@web3auth/react-native-sdk";
 import Constants, { AppOwnership } from "expo-constants";
 import * as Linking from "expo-linking";
