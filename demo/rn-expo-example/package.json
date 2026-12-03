@@ -38,7 +38,7 @@
     "viem": "^2.58.8"
   },
   "devDependencies": {
-    "@babel/core": "^7.20.0",
+    "@babel/core": "^8.1.4",
     "@types/react": "~19.3.0",
     "buffer": "^6.0.3",
     "crypto-browserify": "^3.12.1",
