@@ -457,6 +457,71 @@ describe("attributed remote session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
+  it("erases rotated tokens without publishing a wallet when logout interrupts startup restore", async () => {
+    const { newSdk, values, sentinels } = fixture();
+    const previous = newSdk();
+    await previous.init();
+    await previous.connectTo(hosted());
+    const sdk = newSdk();
+    const connected = vi.fn();
+    sdk.on("connected", connected);
+    const started = deferred();
+    const release = deferred();
+    vi.mocked(AuthSessionManager.prototype.authorize).mockImplementationOnce(async function (this: AuthSessionManager) {
+      started.resolve();
+      await release.promise;
+      await this.setTokens({ sessionId, accessToken: "rotated-access", refreshToken: "rotated-refresh", idToken: "rotated-id" });
+      return { privKey: "mock-key" };
+    });
+    const init = sdk.init();
+    await started.promise;
+    const logout = sdk.logout();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release.resolve();
+    await Promise.all([init, logout]);
+    expect(values).toEqual(sentinels);
+    expect(sdk.connected).toBe(false);
+    expect(sdk.connection).toBeNull();
+    expect(connected).not.toHaveBeenCalled();
+  });
+
+  it("does not erase a restorable session when startup cannot read a token", async () => {
+    const { newSdk, values } = fixture();
+    const previous = newSdk();
+    await previous.init();
+    await previous.connectTo(hosted());
+    const stored = new Map(values);
+    vi.spyOn(AuthSessionManager.prototype, "getIdToken").mockRejectedValueOnce(new Error("Token read failed"));
+    await expect(newSdk().init()).rejects.toThrow("Token read failed");
+    expect(values).toEqual(stored);
+  });
+
+  it("does not publish a startup wallet if logout starts during wallet setup", async () => {
+    const { newSdk } = fixture();
+    const previous = newSdk();
+    await previous.init();
+    await previous.connectTo(hosted());
+    const sdk = newSdk();
+    const connected = vi.fn();
+    sdk.on("connected", connected);
+    const disconnected = vi.fn();
+    sdk.on("disconnected", disconnected);
+    const started = deferred();
+    const release = deferred();
+    vi.spyOn(EthereumPrivateKeyProvider.prototype, "setupProvider").mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+    });
+    const init = sdk.init();
+    await started.promise;
+    const logout = sdk.logout();
+    release.resolve();
+    await Promise.all([init, logout]);
+    expect(sdk.connection).toBeNull();
+    expect(connected).not.toHaveBeenCalled();
+    expect(disconnected).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("waits for active Citadel refresh before cleanup (returned mismatch: %s)", async (mismatch) => {
     const http = useRealCitadelLogout();
     const { newSdk, values, sentinels } = fixture();

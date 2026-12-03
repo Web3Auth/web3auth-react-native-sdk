@@ -91,7 +91,7 @@ type CitadelCredentials = { accessToken?: string | null; refreshToken?: string |
 type SessionAuthorization =
   | { status: "authorized"; data: AuthSessionData }
   | { status: "unavailable"; citadelBeforeAuthorize?: CitadelCredentials }
-  | { status: "unbound" };
+  | { status: "unbound"; tokenReadError?: unknown };
 
 class Web3Auth implements IWeb3Auth {
   public ready = false;
@@ -126,7 +126,7 @@ class Web3Auth implements IWeb3Auth {
 
   private pendingCleanup?: Promise<boolean>;
 
-  private readonly pendingSessionPersistence = new Set<Promise<unknown>>();
+  private readonly pendingSessionWork = new Set<Promise<unknown>>();
 
   private sessionGeneration = 0;
 
@@ -390,19 +390,26 @@ class Web3Auth implements IWeb3Auth {
         }
       }
       if (this.currentSessionId) {
-        const result = await this.authorizeSession();
-        if (result.status === "authorized") {
-          await this.applyAuthorizedSessionData(result.data);
-          const finalPrivKey = this.getFinalPrivKey();
-          if (!finalPrivKey) return;
-          this._connection = await this.getWallet(finalPrivKey);
-        } else {
-          await this.finishLocalSessionCleanup({
-            duringInit: true,
-            beforeErase: result.status === "unavailable" ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined,
-          });
+        const generation = this.sessionGeneration;
+        const result = await this.getPendingAuthorization();
+        if (generation === this.sessionGeneration && !this.pendingCleanup) {
+          if (result.status === "authorized") {
+            const finalPrivKey = this.getFinalPrivKey();
+            if (!finalPrivKey) return;
+            await this.runTrackedSessionWork(generation, async () => {
+              const wallet = await this.getWallet(finalPrivKey);
+              if (generation === this.sessionGeneration) this._connection = wallet;
+            });
+          } else {
+            if ("tokenReadError" in result) throw result.tokenReadError;
+            await this.finishLocalSessionCleanup({
+              duringInit: true,
+              beforeErase: result.status === "unavailable" ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined,
+            });
+          }
         }
       }
+      if (this.pendingCleanup) await this.pendingCleanup;
       this.ready = true;
       if (this.connected) this.emit("connected");
 
@@ -662,7 +669,7 @@ class Web3Auth implements IWeb3Auth {
 
       await this.refreshSession();
 
-      await this.persistSession(generation, () => this.saveSessionShare());
+      await this.runTrackedSessionWork(generation, () => this.saveSessionShare());
       this.assertNotLoggedOut(generation);
 
       this.analytics.track({
@@ -829,10 +836,7 @@ class Web3Auth implements IWeb3Auth {
       await this.runSessionCleanup();
       throw LoginError.userNotLoggedIn();
     }
-    this.pendingAuthorization ??= this.refreshSessionData().finally(() => {
-      this.pendingAuthorization = undefined;
-    });
-    const result = await this.pendingAuthorization;
+    const result = await this.getPendingAuthorization();
     if (result.status === "authorized" && !this.pendingCleanup) return;
     if (!this.pendingCleanup) this.sessionGeneration += 1;
     await this.runSessionCleanup(async () => {
@@ -1165,7 +1169,7 @@ class Web3Auth implements IWeb3Auth {
   private readonly onProviderChainChanged = (chainId: string) => this.setCurrentChain(chainId);
 
   private runSessionCleanup(cleanup = () => this.cleanupSessionIfNeeded()): Promise<boolean> {
-    this.pendingCleanup ??= this.drainSessionPersistence()
+    this.pendingCleanup ??= this.drainSessionWork()
       .then(cleanup)
       .finally(() => {
         this.pendingCleanup = undefined;
@@ -1201,19 +1205,19 @@ class Web3Auth implements IWeb3Auth {
     if (generation !== this.sessionGeneration) throw LoginError.userNotLoggedIn();
   }
 
-  private persistSession(generation: number, persist: () => Promise<void>): Promise<void> {
+  private runTrackedSessionWork(generation: number, work: () => Promise<void>): Promise<void> {
     this.assertNotLoggedOut(generation);
     if (this.pendingCleanup || this.localCleanupRequired) throw LoginError.userNotLoggedIn();
-    const pending = persist().finally(async () => {
+    const pending = work().finally(async () => {
       await this.storageAdapter.drainWrites();
-      this.pendingSessionPersistence.delete(pending);
+      this.pendingSessionWork.delete(pending);
     });
-    this.pendingSessionPersistence.add(pending);
+    this.pendingSessionWork.add(pending);
     return pending;
   }
 
-  private async drainSessionPersistence(): Promise<void> {
-    await Promise.allSettled(this.pendingSessionPersistence);
+  private async drainSessionWork(): Promise<void> {
+    await Promise.allSettled(this.pendingSessionWork);
     await this.storageAdapter.drainWrites();
   }
 
@@ -1334,7 +1338,7 @@ class Web3Auth implements IWeb3Auth {
 
       await this.refreshSession();
 
-      await this.persistSession(generation, () => this.saveSessionShare());
+      await this.runTrackedSessionWork(generation, () => this.saveSessionShare());
       this.assertNotLoggedOut(generation);
 
       const finalPrivKey = this.getFinalPrivKey();
@@ -1417,7 +1421,7 @@ class Web3Auth implements IWeb3Auth {
     const manager = this.sfaSessionManager!;
     manager.setSessionId(add0x(sessionId));
     await manager.createSession(authSessionData);
-    await this.persistSession(generation, async () => {
+    await this.runTrackedSessionWork(generation, async () => {
       await Promise.all([
         this.storageAdapter.set(SESSION_STORAGE_KEYS.SFA_SESSION_ID, sessionId),
         this.storageAdapter.set(SESSION_STORAGE_KEYS.IS_SFA, "true"),
@@ -1553,7 +1557,7 @@ class Web3Auth implements IWeb3Auth {
     if (replacingSfa && !tokens.accessToken && !tokens.refreshToken) {
       throw LoginError.loginFailed("Hosted session credentials are missing");
     }
-    await this.persistSession(generation, async () => {
+    await this.runTrackedSessionWork(generation, async () => {
       await this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId);
       await this.sessionManager.setTokens(tokens);
       if (replacingSfa) {
@@ -1793,6 +1797,13 @@ class Web3Auth implements IWeb3Auth {
     this.localCleanupRequired = false;
   }
 
+  private getPendingAuthorization(): Promise<SessionAuthorization> {
+    this.pendingAuthorization ??= this.refreshSessionData().finally(() => {
+      this.pendingAuthorization = undefined;
+    });
+    return this.pendingAuthorization;
+  }
+
   private async refreshSessionData(): Promise<SessionAuthorization> {
     const result = await this.authorizeSession();
     if (result.status !== "authorized" || this.pendingCleanup) return result;
@@ -1801,7 +1812,7 @@ class Web3Auth implements IWeb3Auth {
       return result;
     } catch (e) {
       log.error("Error reading session tokens: ", e);
-      return { status: "unbound" };
+      return { status: "unbound", tokenReadError: e };
     }
   }
 
