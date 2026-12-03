@@ -1,9 +1,13 @@
-import { createConfig, http } from "@wagmi/core";
+import { connect, createConfig, getWalletClient, http, sendTransaction, signMessage } from "@wagmi/core";
 import { mainnet, sepolia } from "@wagmi/core/chains";
+import { createWalletClient, recoverMessageAddress } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createWeb3AuthConnector, WEB3AUTH_CONNECTOR_ID } from "./connector";
 import { DISCONNECT_ORIGIN, type DisconnectOrigin } from "./constants";
+
+const LOCAL_ACCOUNT = privateKeyToAccount("0x1111111111111111111111111111111111111111111111111111111111111111");
 
 type FakeSigner = { account?: { address: string }; chain?: { id: number } };
 
@@ -57,13 +61,34 @@ describe("createWeb3AuthConnector", () => {
     expect(result.accounts).toEqual([{ address: "0x1111111111111111111111111111111111111111", capabilities: {} }]);
   });
 
-  it("returns the signer as the wagmi client and has no EIP-1193 provider", async () => {
-    const signer = fakeSigner();
-    const config = createTestConfig(() => signer);
-    const connector = config.connectors[0]!;
+  it("has no EIP-1193 provider", async () => {
+    const config = createTestConfig(() => fakeSigner());
+    await expect(config.connectors[0]!.getProvider()).rejects.toThrow(/Provider not found/i);
+  });
 
-    await expect(connector.getClient!()).resolves.toBe(signer);
-    await expect(connector.getProvider()).rejects.toThrow(/Provider not found/i);
+  it("signs locally when a wagmi action passes the account as an address", async () => {
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") });
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
+
+    const signature = await signMessage(config, { account: LOCAL_ACCOUNT.address, message: "hello" });
+    await expect(recoverMessageAddress({ message: "hello", signature })).resolves.toBe(LOCAL_ACCOUNT.address);
+  });
+
+  it("keeps the signer's own actions and account after wagmi extends the client with walletActions", async () => {
+    const sendTransactionMock = vi.fn<(args: { account?: unknown }) => Promise<`0x${string}`>>(async () => "0xabc");
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") }).extend(() => ({
+      sendTransaction: sendTransactionMock,
+    }));
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
+
+    const walletClient = await getWalletClient(config);
+    await expect(walletClient.sendTransaction({ account: LOCAL_ACCOUNT.address, to: LOCAL_ACCOUNT.address, chain: mainnet })).resolves.toBe("0xabc");
+    await expect(sendTransaction(config, { account: LOCAL_ACCOUNT.address.toLowerCase() as `0x${string}`, to: LOCAL_ACCOUNT.address })).resolves.toBe(
+      "0xabc"
+    );
+    expect(sendTransactionMock.mock.calls.map(([args]) => args.account)).toEqual([signer.account, signer.account]);
   });
 
   it("throws when no signer is available", async () => {

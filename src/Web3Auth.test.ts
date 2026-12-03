@@ -26,6 +26,7 @@ const mainnet: CustomChainConfig = {
 
 const sepolia: CustomChainConfig = { ...mainnet, chainId: "0xaa36a7", displayName: "Sepolia" };
 const holesky: CustomChainConfig = { ...mainnet, chainId: "0x4268", displayName: "Holesky" };
+const solanaDevnet: CustomChainConfig = { ...mainnet, chainNamespace: CHAIN_NAMESPACES.SOLANA, chainId: "0x67", displayName: "Solana Devnet" };
 
 type Internals = {
   _connection: unknown;
@@ -138,6 +139,47 @@ describe("Web3Auth.switchChain", () => {
     expect(onUpdated).not.toHaveBeenCalled();
     expect(web3Auth.connection).toBe(before);
     expect(web3Auth.currentChainId).toBe(mainnet.chainId);
+  });
+
+  it("keeps the chain when the key for the new chain is not available", async () => {
+    const { web3Auth, onUpdated } = createWeb3Auth({ connected: true, options: { chains: [mainnet, solanaDevnet] } });
+
+    await expect(web3Auth.switchChain({ chainId: solanaDevnet.chainId })).rejects.toThrow("final private key not found");
+
+    expect(buildWalletMock).not.toHaveBeenCalled();
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(web3Auth.currentChainId).toBe(mainnet.chainId);
+  });
+
+  it("keeps the chain when reading the key for the new chain throws", async () => {
+    const { web3Auth, onUpdated } = createWeb3Auth({ connected: true, options: { useCoreKitKey: true } });
+
+    await expect(web3Auth.switchChain({ chainId: sepolia.chainId })).rejects.toThrow("coreKitKey is not available");
+
+    expect(buildWalletMock).not.toHaveBeenCalled();
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(web3Auth.currentChainId).toBe(mainnet.chainId);
+  });
+
+  it("resolves a repeated switch to the same chain only after the wallet is rebuilt", async () => {
+    const { web3Auth, onUpdated } = createWeb3Auth({ connected: true });
+    const slow = deferred<ReturnType<typeof evmBuild>>();
+    buildWalletMock.mockImplementationOnce(() => slow.promise);
+
+    const first = web3Auth.switchChain({ chainId: sepolia.chainId });
+    let repeatedDone = false;
+    const repeated = web3Auth.switchChain({ chainId: sepolia.chainId }).finally(() => {
+      repeatedDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(repeatedDone).toBe(false);
+
+    slow.resolve(evmBuild(sepolia));
+    await Promise.all([first, repeated]);
+
+    expect(buildWalletMock).toHaveBeenCalledTimes(1);
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(web3Auth.connection).toEqual(evmBuild(sepolia));
   });
 
   it("reports the active signer chain when the latest of overlapping switches fails", async () => {

@@ -98,9 +98,8 @@ describe("buildWallet", () => {
     const built = await buildWallet({ privateKey: PRIVATE_KEY, chain: mainnet, chains: [mainnet, solanaDevnet], accountAbstractionConfig: aaConfig });
 
     expect(safeConfigs).toEqual([smartAccountConfig]);
-    const [{ walletClient, client }] = getSmartAccountMock.mock.calls[0]!;
-    expect(walletClient.account?.address).toBe(EOA);
-    expect(walletClient.account?.type).toBe("local");
+    const [{ walletClient: owner, client }] = getSmartAccountMock.mock.calls[0]!;
+    expect(owner).toMatchObject({ address: EOA, type: "local" });
     expect((client as { chain?: { id: number } }).chain?.id).toBe(1);
 
     const signer = built.signer as unknown as { account: unknown; sendUserOperation: unknown; sendTransaction: unknown; transport: { url?: string } };
@@ -109,6 +108,33 @@ describe("buildWallet", () => {
     expect(typeof signer.sendTransaction).toBe("function");
     expect(signer.transport.url).toBe("https://bundler.example");
   });
+
+  it.each(["biconomy", "kernel", "nexus", "trust"] as const)(
+    "does not ask the RPC for accounts to resolve the %s owner",
+    async (smartAccountType) => {
+      const methods: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>((_url, init) => {
+          methods.push(...[JSON.parse(String(init?.body))].flat().map((body: { method: string }) => body.method));
+          return Promise.reject(new Error("network disabled"));
+        })
+      );
+      try {
+        await buildWallet({
+          privateKey: PRIVATE_KEY,
+          chain: mainnet,
+          chains: [mainnet],
+          accountAbstractionConfig: { smartAccountType, chains: [{ chainId: "0x1", bundlerConfig: { url: "https://bundler.example" } }] },
+        }).catch(() => undefined);
+
+        expect(methods).not.toContain("eth_requestAccounts");
+        expect(methods).not.toContain("eth_accounts");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it("throws when the current chain has no bundler config", async () => {
     const sepolia = { ...mainnet, chainId: "0xaa36a7" };

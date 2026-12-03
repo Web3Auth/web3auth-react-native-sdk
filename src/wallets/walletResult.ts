@@ -115,7 +115,13 @@ async function buildEvmWallet(options: BuildWalletOptions): Promise<BuiltWallet>
   if (!aaChain?.bundlerConfig || !SmartAccount) throw new Error(`Smart account is not available for chain ${chain.chainId}`);
 
   const publicClient = createPublicClient({ chain: viemChain, transport: http(chain.rpcTarget) });
-  const smartAccount = await new SmartAccount(aaChain.smartAccountConfig as never).getSmartAccount({ walletClient, client: publicClient });
+  // permissionless treats an owner with `request` as a remote wallet and asks the RPC for accounts; pass the local account instead.
+  // The MetaMask account reads addresses and signs through a WalletClient, which works with a local account.
+  const owner = erc4337Config.smartAccountType === SMART_ACCOUNT.METAMASK ? walletClient : walletClient.account;
+  const smartAccount = await new SmartAccount(aaChain.smartAccountConfig as never).getSmartAccount({
+    walletClient: owner as typeof walletClient,
+    client: publicClient,
+  });
   const { url: bundlerUrl, transport: bundlerTransport, ...bundlerOptions } = aaChain.bundlerConfig;
   const signer = createSmartAccountClient({
     ...bundlerOptions,

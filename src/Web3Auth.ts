@@ -83,6 +83,8 @@ class Web3Auth implements IWeb3Auth {
 
   private walletChainId: string | null = null;
 
+  private pendingSwitch: { chainId: string; promise: Promise<void> } | null = null;
+
   private options: SdkInitParams;
 
   private webBrowser: IWebBrowser;
@@ -947,22 +949,13 @@ class Web3Auth implements IWeb3Auth {
   }
 
   /** Switches to a configured chain. When connected, rebuilds the wallet and emits `connectionUpdated`. */
-  public async switchChain({ chainId }: { chainId: string }): Promise<void> {
-    const previousChainId = this.currentChainId;
-    this.setCurrentChain(chainId);
-    if (this.currentChainId === previousChainId || !this._connection) return;
-    const privateKey = this.getFinalPrivKey();
-    if (!privateKey) return;
-    try {
-      const result = await this.loadWallet(privateKey);
-      if (!result) return;
-      this._connection = result;
-      this.emit("connectionUpdated");
-    } catch (error) {
-      // Report the chain of the signer that stays active. A cancelled overlapping switch may have moved the chain id.
-      if (this.walletChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: this.walletChainId });
-      throw error;
-    }
+  public switchChain({ chainId }: { chainId: string }): Promise<void> {
+    if (this.pendingSwitch?.chainId === chainId) return this.pendingSwitch.promise;
+    const promise = this.applyChainSwitch(chainId).finally(() => {
+      if (this.pendingSwitch?.promise === promise) this.pendingSwitch = null;
+    });
+    this.pendingSwitch = { chainId, promise };
+    return promise;
   }
 
   public setAnalyticsProperties(properties: Record<string, unknown>) {
@@ -1688,6 +1681,25 @@ class Web3Auth implements IWeb3Auth {
     } catch (e) {
       log.error("Error during session authorize: ", e);
       return {};
+    }
+  }
+
+  private async applyChainSwitch(chainId: string): Promise<void> {
+    const previousChainId = this.currentChainId;
+    this.setCurrentChain(chainId);
+    if (!this._connection || (chainId === previousChainId && chainId === this.walletChainId)) return;
+    try {
+      // The key depends on the namespace of the new chain, so read it after the chain changes.
+      const privateKey = this.getFinalPrivKey();
+      if (!privateKey) throw LoginError.loginFailed("final private key not found");
+      const result = await this.loadWallet(privateKey);
+      if (!result) return;
+      this._connection = result;
+      this.emit("connectionUpdated");
+    } catch (error) {
+      // Report the chain of the signer that stays active. A cancelled overlapping switch may have moved the chain id.
+      if (this.walletChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: this.walletChainId });
+      throw error;
     }
   }
 

@@ -1,6 +1,6 @@
 import { ChainNotConfiguredError, ConnectorNotConnectedError, createConnector, type CreateConnectorFn, ProviderNotFoundError } from "@wagmi/core";
 import { WEB3AUTH_CONNECTOR_ID } from "@web3auth/no-modal";
-import { type Address, getAddress, isAddress, SwitchChainError, UserRejectedRequestError } from "viem";
+import { type Account, type Address, type Client, getAddress, isAddress, isAddressEqual, SwitchChainError, UserRejectedRequestError } from "viem";
 
 import { log } from "../../base/loglevel";
 import type { EvmSigner } from "../../types/interface";
@@ -20,6 +20,33 @@ export type Web3AuthConnectorParams = {
 function parseChainId(chainId: string | number): number {
   if (typeof chainId === "number") return chainId;
   return Number.parseInt(chainId, 16);
+}
+
+const SIGNER_ACTIONS = ["sendTransaction", "signMessage", "signTypedData", "writeContract"] as const;
+
+/**
+ * wagmi actions forward `account` as an address, and viem sends a request for an address account to the RPC node.
+ * Map the signer's own address to its local or smart account, and keep that mapping when wagmi extends the client
+ * (`getWalletClient` adds `walletActions`, which do not support smart accounts).
+ */
+function toWagmiClient(signer: EvmSigner): Client {
+  const resolveAccount = (value: unknown) => {
+    const address = typeof value === "string" ? value : (value as Account).type === "json-rpc" ? (value as Account).address : undefined;
+    return signer.account && address && isAddress(address) && isAddressEqual(address, signer.account.address) ? signer.account : value;
+  };
+  const actions = Object.fromEntries(
+    SIGNER_ACTIONS.map((name) => [
+      name,
+      (args: { account?: unknown }) =>
+        (signer[name] as (args: unknown) => Promise<unknown>)(args.account ? { ...args, account: resolveAccount(args.account) } : args),
+    ])
+  );
+  const bind = (client: Client): Client => {
+    const bound = client.extend(() => actions);
+    const { extend } = bound;
+    return Object.assign(bound, { extend: (fn: Parameters<typeof extend>[0]) => bind(extend(fn)) });
+  };
+  return bind(signer as Client);
 }
 
 /** Reads the address and chain id that wagmi binds to. */
@@ -48,7 +75,7 @@ export function createWeb3AuthConnector(params: Web3AuthConnectorParams): Create
       throw new ProviderNotFoundError();
     },
     async getClient() {
-      return requireSigner() as never;
+      return toWagmiClient(requireSigner()) as never;
     },
     async getAccounts() {
       return [signerBinding(requireSigner()).address];

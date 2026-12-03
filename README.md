@@ -270,7 +270,7 @@ const storage = createStorage({
 Notes:
 
 - EVM only. Solana sessions are not bound into Wagmi.
-- After Web3Auth EVM login, standard Wagmi hooks (`useAccount`, `useBalance`, `useSignMessage`, `useSwitchChain`, …) use the Web3Auth signer. `useSwitchChain` calls `web3auth.switchChain`.
+- After Web3Auth EVM login, standard Wagmi hooks (`useAccount`, `useBalance`, `useSignMessage`, `useSwitchChain`, …) use the Web3Auth signer. `useSwitchChain` calls `web3auth.switchChain`. With ERC-4337 account abstraction, Wagmi actions and `useWalletClient` send through the smart account client.
 - The connector has no EIP-1193 provider. Wagmi actions that need one, such as `watchAsset`, are not supported.
 - A user-triggered Wagmi disconnect awaits `web3Auth.logout()`. A Web3Auth logout clears Wagmi without recursion.
 - Pass only safe Wagmi overrides through `config` (for example `storage`, polling, batching). Chains, transports, and the Web3Auth connector are owned by the SDK.
