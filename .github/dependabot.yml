@@ -31,6 +31,17 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@solana/keys"
         update-types: ["version-update:semver-major"]
+      # Babel 8 is not compatible with the React Native Babel preset.
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
+      # TypeScript 7 and Prettier 3 need a planned upgrade. Test first.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "prettier"
+        update-types: ["version-update:semver-major"]
+      # async-storage 3 has breaking API changes.
+      - dependency-name: "@react-native-async-storage/async-storage"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
