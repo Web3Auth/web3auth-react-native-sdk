@@ -13,7 +13,6 @@
     "@react-native-async-storage/async-storage": "^1.24.0",
     "@react-native-firebase/app": "^27.2.0",
     "@react-native-firebase/auth": "^27.2.0",
-    "@web3auth/ethereum-provider": "^9.7.0",
     "@web3auth/react-native-sdk": "file:../../web3auth-react-native-sdk-10.0.0.tgz",
     "expo": "~58.0.0",
     "expo-secure-store": "~58.0.3",

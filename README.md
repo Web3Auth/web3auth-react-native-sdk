@@ -228,7 +228,7 @@ When using `Web3AuthProvider`, `integration_type` is set to `"React Hooks"`. Dir
 
 ## 🪝 Wagmi (EVM)
 
-Optional Wagmi 3 integration is available from `@web3auth/react-native-sdk/wagmi`. It derives EIP-155 chains from your Web3Auth config and bridges `connection.ethereumProvider` into Wagmi through a React Native-safe connector (no `window` / injected discovery).
+Optional Wagmi 3 integration is available from `@web3auth/react-native-sdk/wagmi`. It derives EIP-155 chains from your Web3Auth config and gives the viem `connection.signer` to Wagmi through a React Native-safe connector (no `window` / injected discovery).
 
 Install peers:
 
@@ -270,7 +270,8 @@ const storage = createStorage({
 Notes:
 
 - EVM only. Solana sessions are not bound into Wagmi.
-- After Web3Auth EVM login, standard Wagmi hooks (`useAccount`, `useBalance`, `useSignMessage`, …) work against the Web3Auth provider.
+- After Web3Auth EVM login, standard Wagmi hooks (`useAccount`, `useBalance`, `useSignMessage`, `useSwitchChain`, …) use the Web3Auth signer. `useSwitchChain` calls `web3auth.switchChain`. With ERC-4337 account abstraction, Wagmi actions and `useWalletClient` send through the smart account client.
+- The connector has no EIP-1193 provider. Wagmi actions that need one, such as `watchAsset`, are not supported.
 - A user-triggered Wagmi disconnect awaits `web3Auth.logout()`. A Web3Auth logout clears Wagmi without recursion.
 - Pass only safe Wagmi overrides through `config` (for example `storage`, polling, batching). Chains, transports, and the Web3Auth connector are owned by the SDK.
 - Expo/Hermes apps should force the legacy Hermes Babel profile and enable `import.meta` transforms. The default `hermes-stable` profile assumes native `#private` support, but Hermes in Expo 54 / RN 0.81 still throws `private properties are not supported` for `ethers` (and related packages):
@@ -380,6 +381,43 @@ await web3auth.connectTo({
   authConnection: AUTH_CONNECTION.GOOGLE,
 });
 ```
+
+### Wallet result
+
+`connectTo()`, `web3auth.connection`, and `useWeb3Auth().connection` return a `WalletResult`, the same shape as the Web3Auth Node SDK:
+
+| `chainNamespace` | `provider`                        | `signer`                                                                          |
+| ---------------- | --------------------------------- | --------------------------------------------------------------------------------- |
+| `eip155`         | Key provider (`private_key` only) | viem `WalletClient`, or permissionless `SmartAccountClient` with ERC-4337 enabled |
+| `solana`         | Key provider (`private_key` only) | `KeyPairSigner` from `@solana/kit`                                                |
+| other            | Key provider (`private_key` only) | `null`                                                                            |
+
+Sign and send with `signer`. Read chain data with your own viem public client:
+
+```ts
+import { createPublicClient, http } from "viem";
+
+const connection = await web3auth.connectTo({ authConnection: AUTH_CONNECTION.GOOGLE });
+if (connection?.chainNamespace === "eip155" && connection.signer.account) {
+  const { signer } = connection;
+  const signature = await signer.signMessage({ account: signer.account, message: "Hello" });
+  const balance = await createPublicClient({ chain: signer.chain, transport: http() }).getBalance({ address: signer.account.address });
+}
+```
+
+To change chains, call `web3auth.switchChain({ chainId })` with a chain id from your config. When connected, the SDK rebuilds `signer` for the new chain and emits `connectionUpdated`. Read `web3auth.connection` again, or listen with `web3auth.on("connectionUpdated", ...)`. React hooks update on their own.
+
+#### Migrate from `Connection`
+
+| Before (`Connection`)                                         | After (`WalletResult`)                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `createWalletClient({ transport: custom(ethereumProvider) })` | `connection.signer`                                                             |
+| `ethereumProvider.request({ method: "eth_*" })`               | `connection.signer` to sign and send, a viem public client to read              |
+| `wallet_switchEthereumChain` on `ethereumProvider`            | `web3auth.switchChain({ chainId })`                                             |
+| `eth_public_key` / `public_key` (33-byte compressed key)      | Removed. `signer.account.publicKey` gives the 65-byte uncompressed key          |
+| `connection.ethereumProvider` passed to ethers or wagmi       | `connection.signer`, or `WagmiProvider` from `@web3auth/react-native-sdk/wagmi` |
+| `connection.solanaWallet`                                     | `connection.signer`, or `useSolanaWallet().solanaWallet` in React               |
+| `connectorName`, `connectorNamespace`                         | Removed. Use `chainNamespace`.                                                  |
 
 ## 🩹 Examples
 

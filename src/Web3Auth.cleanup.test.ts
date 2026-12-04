@@ -1,9 +1,6 @@
-import { EventEmitter } from "node:events";
-
 import { encryptData, hexToBytes } from "@toruslabs/metadata-helpers";
 import { AuthSessionManager, STORAGE_KEYS, StorageManager } from "@toruslabs/session-manager";
 import { AUTH_CONNECTION, BUILD_ENV, WEB3AUTH_NETWORK } from "@web3auth/auth";
-import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { CLEANUP_STORAGE_KEYS, deriveStorageNamespace, SESSION_STORAGE_KEYS } from "./session/storageScope";
@@ -11,21 +8,13 @@ import type { AuthUserInfo, SdkLoginParams } from "./types/interface";
 import Web3Auth from "./Web3Auth";
 
 const doubles = vi.hoisted(() => ({
-  setupCommonProvider: vi.fn(),
+  buildWallet: vi.fn(),
   retrieveShares: vi.fn(),
 }));
 
 vi.mock("@web3auth/no-modal", () => ({
-  CommonJRPCProvider: { getProviderInstance: doubles.setupCommonProvider },
-  CONNECTOR_NAMESPACES: { EIP155: "eip155" },
-  WALLET_CONNECTORS: { AUTH: "auth" },
   SMART_ACCOUNT_WALLET_SCOPE: { ALL: "all" },
   getCaipChainId: (chain: { chainNamespace: string; chainId: string }) => `${chain.chainNamespace}:${chain.chainId}`,
-}));
-vi.mock("@web3auth/ethereum-provider", () => ({
-  EthereumPrivateKeyProvider: class {
-    async setupProvider() {}
-  },
 }));
 vi.mock("@toruslabs/fetch-node-details", () => ({
   NodeDetailManager: class {
@@ -39,7 +28,7 @@ vi.mock("@toruslabs/torus.js", () => ({
     retrieveShares = doubles.retrieveShares;
   },
 }));
-vi.mock("./wallets", () => ({}));
+vi.mock("./wallets", () => ({ buildWallet: doubles.buildWallet }));
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("react-native-url-polyfill", () => ({ URL, URLSearchParams }));
 vi.mock("./utils", async (importOriginal) => ({
@@ -73,7 +62,7 @@ const nativeKey = (key: string, project = clientId) => {
 
 const cleanupKey = (key: string) => `cleanup_${nativeKey(key)}`;
 const removalError = () => new Error("An error occured while removing value");
-const provider = () => Object.assign(new EventEmitter(), { updateProviderEngineProxy: vi.fn() });
+const wallet = () => ({ chainNamespace: "eip155", provider: {}, signer: {} });
 
 function deferred() {
   let done!: () => void;
@@ -171,7 +160,7 @@ function mockHostedUser(groupedAuthConnectionId = "", isMfaEnabled = false) {
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected network call")));
-  doubles.setupCommonProvider.mockReset().mockImplementation(async () => provider());
+  doubles.buildWallet.mockReset().mockImplementation(async () => wallet());
   doubles.retrieveShares.mockReset().mockResolvedValue({ oAuthKeyData: { privKey: "mock-sfa-key" }, sessionData: { sessionTokenData: [] } });
   mockHostedUser();
   // Keep the installed manager's actual fail-fast removal implementation.
@@ -523,9 +512,10 @@ describe("attributed remote session cleanup", () => {
     sdk.on("disconnected", disconnected);
     const started = deferred();
     const release = deferred();
-    vi.spyOn(EthereumPrivateKeyProvider.prototype, "setupProvider").mockImplementationOnce(async () => {
+    doubles.buildWallet.mockImplementationOnce(async () => {
       started.resolve();
       await release.promise;
+      return wallet();
     });
     const init = sdk.init();
     await started.promise;
@@ -1285,81 +1275,66 @@ describe("scoped local session cleanup", () => {
     expect(values).toEqual(sentinels);
   });
 
-  it("does not start login while failed-refresh cleanup is still rebuilding the provider", async () => {
-    const { newSdk, browser } = fixture();
+  it("does not start login while failed-refresh cleanup is still erasing storage", async () => {
+    const { newSdk, browser, delays, removing } = fixture();
     const sdk = newSdk();
     await sdk.init();
     await sdk.connectTo(hosted());
     vi.mocked(AuthSessionManager.prototype.authorize).mockResolvedValueOnce(null);
-    const rebuild = deferred();
-    doubles.setupCommonProvider.mockImplementationOnce(async () => {
-      await rebuild.promise;
-      return provider();
-    });
+    const erase = deferred();
+    const delayedKey = nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID);
+    delays.set(delayedKey, erase.promise);
     const refresh = sdk.refreshSession().catch((error: unknown) => error);
     let login: Promise<unknown> | undefined;
     try {
-      await vi.waitFor(() => expect(doubles.setupCommonProvider).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(removing).toHaveBeenCalledWith(delayedKey));
       login = sdk.connectTo(hosted());
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(browser.openAuthSessionAsync).toHaveBeenCalledTimes(1);
-      expect(doubles.setupCommonProvider).toHaveBeenCalledTimes(2);
     } finally {
-      rebuild.resolve();
+      erase.resolve();
       expect(await refresh).toMatchObject({ message: expect.stringMatching(/not logged in/i) });
       await login;
     }
     expect(browser.openAuthSessionAsync).toHaveBeenCalledTimes(2);
   });
 
-  it("disconnects with cleared getters before a delayed provider rebuild", async () => {
+  it("disconnects with cleared getters and keeps the selected chain", async () => {
     const { newSdk } = fixture();
     const sdk = newSdk();
     await sdk.init();
     await sdk.connectTo(hosted());
-    const oldProvider = sdk.connection!.ethereumProvider as unknown as EventEmitter;
-    oldProvider.emit("chainChanged", "0x2");
-    const rebuild = deferred();
-    doubles.setupCommonProvider.mockImplementationOnce(async () => {
-      await rebuild.promise;
-      return provider();
-    });
+    await sdk.switchChain({ chainId: "0x2" });
     const observed = vi.fn(() => [sdk.connected, sdk.connection, sdk.idToken, sdk.accessToken, sdk.refreshToken, sdk.currentChainId]);
     sdk.on("disconnected", observed);
-    const logout = sdk.logout().catch(() => {});
-    try {
-      await vi.waitFor(() => expect(doubles.setupCommonProvider).toHaveBeenCalledTimes(2));
-      expect(observed).toHaveBeenCalledTimes(1);
-      expect(observed).toHaveReturnedWith([false, null, null, null, null, "0x2"]);
-    } finally {
-      rebuild.resolve();
-      await logout.catch(() => {});
-    }
+    await sdk.logout();
+    expect(observed).toHaveBeenCalledTimes(1);
+    expect(observed).toHaveReturnedWith([false, null, null, null, null, "0x2"]);
   });
 
-  it("does not attach a stale signer to the next login's provider", async () => {
+  it("does not attach a stale wallet to the next login", async () => {
     const sdk = fixture().newSdk();
     await sdk.init();
     const started = deferred();
     const release = deferred();
-    vi.spyOn(EthereumPrivateKeyProvider.prototype, "setupProvider").mockImplementationOnce(async () => {
-      started.resolve();
-      await release.promise;
-    });
+    const next = wallet();
+    doubles.buildWallet
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return wallet();
+      })
+      .mockResolvedValueOnce(next);
     const staleLogin = sdk.connectTo(sfa);
     await started.promise;
-    const nextProvider = provider();
-    doubles.setupCommonProvider.mockResolvedValueOnce(nextProvider);
     try {
       await sdk.logout();
-      const connection = await sdk.connectTo(hosted());
-      expect(connection?.ethereumProvider).toBe(nextProvider);
-      expect(nextProvider.updateProviderEngineProxy).toHaveBeenCalledOnce();
+      await expect(sdk.connectTo(hosted())).resolves.toBe(next);
     } finally {
       release.resolve();
       await expect(staleLogin).rejects.toThrow(/not logged in/i);
     }
-    expect(nextProvider.updateProviderEngineProxy).toHaveBeenCalledOnce();
+    expect(sdk.connection).toBe(next);
   });
 
   it("discards a delayed wallet access-token read after disconnect", async () => {
@@ -1414,7 +1389,7 @@ describe("scoped local session cleanup", () => {
     expect(sdk.idToken).toBe("new-id");
   });
 
-  it("keeps the storage error and does not stage login with a failed provider rebuild", async () => {
+  it("keeps the storage error on logout and logs in again after the erase succeeds", async () => {
     const { newSdk, browser, eraseFailures } = fixture();
     const sdk = newSdk();
     await sdk.init();
@@ -1423,14 +1398,13 @@ describe("scoped local session cleanup", () => {
     sdk.on("disconnected", disconnected);
     const failedKey = nativeKey(SESSION_STORAGE_KEYS.CLIENT_ID);
     eraseFailures.add(failedKey);
-    doubles.setupCommonProvider.mockRejectedValue(new Error("Provider unavailable"));
     await expect(sdk.logout()).rejects.toThrow(/removing value/i);
     expect(sdk.connection).toBeNull();
     expect(disconnected).toHaveBeenCalledTimes(1);
-    expect(doubles.setupCommonProvider).toHaveBeenCalledTimes(1);
     eraseFailures.delete(failedKey);
-    await expect(sdk.connectTo(hosted())).rejects.toThrow(/Provider unavailable/);
-    expect(browser.openAuthSessionAsync).toHaveBeenCalledTimes(1);
+    await sdk.connectTo(hosted());
+    expect(sdk.connected).toBe(true);
+    expect(browser.openAuthSessionAsync).toHaveBeenCalledTimes(2);
     expect(disconnected).toHaveBeenCalledTimes(1);
   });
 

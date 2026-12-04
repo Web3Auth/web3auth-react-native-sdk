@@ -1,7 +1,7 @@
-import { type Connection } from "@web3auth/no-modal";
 import { createContext, createElement, PropsWithChildren, useCallback, useEffect, useMemo, useState } from "react";
 
 import { ANALYTICS_INTEGRATION_TYPE } from "../../base";
+import type { WalletResult } from "../../types/interface";
 import Web3Auth from "../../Web3Auth";
 import { IWeb3AuthInnerContext, Web3AuthProviderProps } from "../interfaces";
 
@@ -13,7 +13,7 @@ export function Web3AuthInnerProvider(params: PropsWithChildren<Web3AuthProvider
 
   const [isInitializing, setIsInitializing] = useState<boolean>(false);
   const [initError, setInitError] = useState<Error | null>(null);
-  const [connection, setConnection] = useState<Connection | null>(null);
+  const [connection, setConnection] = useState<WalletResult | null>(null);
   const [isInitialized, setIsInitialized] = useState<boolean>(false);
   const [isMFAEnabled, setIsMFAEnabled] = useState<boolean>(false);
   const [isConnected, setIsConnected] = useState<boolean>(false);
@@ -74,13 +74,18 @@ export function Web3AuthInnerProvider(params: PropsWithChildren<Web3AuthProvider
     const disconnectedListener = () => {
       clearSessionSnapshot();
     };
+    const connectionUpdatedListener = () => {
+      setConnection(web3Auth.connection);
+    };
 
     web3Auth.on("connected", connectedListener);
     web3Auth.on("disconnected", disconnectedListener);
+    web3Auth.on("connectionUpdated", connectionUpdatedListener);
 
     return () => {
       web3Auth.removeListener("connected", connectedListener);
       web3Auth.removeListener("disconnected", disconnectedListener);
+      web3Auth.removeListener("connectionUpdated", connectionUpdatedListener);
     };
   }, [web3Auth, syncSessionState, clearSessionSnapshot]);
 

@@ -87,15 +87,9 @@ function mockConnectedSolanaWallet(
   } as const;
 
   useWeb3AuthMock.mockImplementation((): Partial<IUseWeb3Auth> => ({
-    connection: wallet
-      ? ({
-          solanaWallet: wallet as never,
-          ethereumProvider: null,
-          connectorName: "auth",
-          connectorNamespace: CHAIN_NAMESPACES.SOLANA,
-        } as never)
-      : null,
+    connection: wallet ? ({ chainNamespace: CHAIN_NAMESPACES.SOLANA, provider: {}, signer: {} } as never) : null,
     web3Auth: {
+      solanaWallet: wallet,
       currentChainNamespace: CHAIN_NAMESPACES.SOLANA,
       currentChain: {
         chainNamespace: CHAIN_NAMESPACES.SOLANA,
