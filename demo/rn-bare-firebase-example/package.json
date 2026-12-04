@@ -10,7 +10,7 @@
     "test": "jest"
   },
   "dependencies": {
-    "@react-native-async-storage/async-storage": "^1.24.0",
+    "@react-native-async-storage/async-storage": "^3.1.1",
     "@react-native-firebase/app": "^27.2.0",
     "@react-native-firebase/auth": "^27.2.0",
     "@web3auth/react-native-sdk": "file:../../web3auth-react-native-sdk-10.0.0.tgz",
