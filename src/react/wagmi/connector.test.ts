@@ -1,56 +1,35 @@
-import { EventEmitter } from "events";
-
-import { createConfig, http } from "@wagmi/core";
-import { mainnet } from "@wagmi/core/chains";
+import { connect, createConfig, disconnect, getConnections, getWalletClient, http, sendCalls, sendTransaction, signMessage } from "@wagmi/core";
+import { mainnet, sepolia } from "@wagmi/core/chains";
+import { createWalletClient, recoverMessageAddress } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createWeb3AuthConnector, WEB3AUTH_CONNECTOR_ID } from "./connector";
 import { DISCONNECT_ORIGIN, type DisconnectOrigin } from "./constants";
 
-class FakeProvider extends EventEmitter {
-  accounts: string[];
+const LOCAL_ACCOUNT = privateKeyToAccount("0x1111111111111111111111111111111111111111111111111111111111111111");
 
-  chainId: string;
+type FakeSigner = { account?: { address: string }; chain?: { id: number } };
 
-  constructor(accounts: string[] = ["0x1111111111111111111111111111111111111111"], chainId = "0x1") {
-    super();
-    this.accounts = accounts;
-    this.chainId = chainId;
-  }
-
-  async request({ method, params }: { method: string; params?: unknown[] }) {
-    switch (method) {
-      case "eth_accounts":
-        return this.accounts;
-      case "eth_requestAccounts":
-        throw new Error("eth_requestAccounts should not be used");
-      case "eth_chainId":
-        return this.chainId;
-      case "wallet_switchEthereumChain": {
-        const [{ chainId }] = (params || []) as [{ chainId: string }];
-        this.chainId = chainId;
-        this.emit("chainChanged", chainId);
-        return null;
-      }
-      default:
-        throw new Error(`Unhandled method: ${method}`);
-    }
-  }
+function fakeSigner(address = "0x1111111111111111111111111111111111111111", chainId = 1): FakeSigner {
+  return { account: { address }, chain: { id: chainId } };
 }
 
 function createTestConfig(
-  getProvider: () => FakeProvider | null,
+  getSigner: () => FakeSigner | null,
   options?: {
+    switchChain?: (chainId: number) => Promise<void>;
     onWagmiDisconnect?: () => Promise<void>;
     getDisconnectOrigin?: () => DisconnectOrigin;
     setDisconnectOrigin?: (origin: DisconnectOrigin) => void;
   }
 ) {
   return createConfig({
-    chains: [mainnet],
+    chains: [mainnet, sepolia],
     connectors: [
       createWeb3AuthConnector({
-        getProvider: () => getProvider() as never,
+        getSigner: () => getSigner() as never,
+        switchChain: options?.switchChain ?? (async () => undefined),
         onWagmiDisconnect: options?.onWagmiDisconnect,
         getDisconnectOrigin: options?.getDisconnectOrigin,
         setDisconnectOrigin: options?.setDisconnectOrigin,
@@ -58,6 +37,7 @@ function createTestConfig(
     ],
     transports: {
       [mainnet.id]: http("https://rpc.ankr.com/eth"),
+      [sepolia.id]: http("https://rpc.sepolia.org"),
     },
     multiInjectedProviderDiscovery: false,
   });
@@ -70,10 +50,9 @@ describe("createWeb3AuthConnector", () => {
     delete (globalThis as { window?: unknown }).window;
   });
 
-  it("works without a browser window and uses eth_accounts", async () => {
+  it("works without a browser window and reads the signer account and chain", async () => {
     delete (globalThis as { window?: unknown }).window;
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider);
+    const config = createTestConfig(() => fakeSigner());
     const connector = config.connectors[0];
     expect(connector?.id).toBe(WEB3AUTH_CONNECTOR_ID);
 
@@ -82,86 +61,125 @@ describe("createWeb3AuthConnector", () => {
     expect(result.accounts).toEqual([{ address: "0x1111111111111111111111111111111111111111", capabilities: {} }]);
   });
 
-  it("throws when no provider is available", async () => {
-    const config = createTestConfig(() => null);
+  it("has no EIP-1193 provider", async () => {
+    const config = createTestConfig(() => fakeSigner());
     await expect(config.connectors[0]!.getProvider()).rejects.toThrow(/Provider not found/i);
-    await expect(config.connectors[0]!.connect()).rejects.toThrow(/Provider not found/i);
   });
 
-  it("rejects empty and malformed accounts", async () => {
-    const emptyProvider = new FakeProvider([]);
-    const emptyConfig = createTestConfig(() => emptyProvider);
-    await expect(emptyConfig.connectors[0]!.connect()).rejects.toThrow(/account/i);
+  it("signs locally when a wagmi action passes the account as an address", async () => {
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") });
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
 
-    const badProvider = new FakeProvider(["not-an-address"]);
-    const badConfig = createTestConfig(() => badProvider);
-    await expect(badConfig.connectors[0]!.connect()).rejects.toThrow();
+    const signature = await signMessage(config, { account: LOCAL_ACCOUNT.address, message: "hello" });
+    await expect(recoverMessageAddress({ message: "hello", signature })).resolves.toBe(LOCAL_ACCOUNT.address);
+  });
+
+  it("keeps the signer's own actions and account after wagmi extends the client with walletActions", async () => {
+    const sendTransactionMock = vi.fn<(args: { account?: unknown }) => Promise<`0x${string}`>>(async () => "0xabc");
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") }).extend(() => ({
+      sendTransaction: sendTransactionMock,
+    }));
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
+
+    const walletClient = await getWalletClient(config);
+    await expect(walletClient.sendTransaction({ account: LOCAL_ACCOUNT.address, to: LOCAL_ACCOUNT.address, chain: mainnet })).resolves.toBe("0xabc");
+    await expect(sendTransaction(config, { account: LOCAL_ACCOUNT.address.toLowerCase() as `0x${string}`, to: LOCAL_ACCOUNT.address })).resolves.toBe(
+      "0xabc"
+    );
+    expect(sendTransactionMock.mock.calls.map(([args]) => args.account)).toEqual([signer.account, signer.account]);
+  });
+
+  it("keeps the signer's batch call actions after wagmi extends the client with walletActions", async () => {
+    const sendCallsMock = vi.fn<(args: { account?: unknown }) => Promise<{ id: string }>>(async () => ({ id: "0xcalls" }));
+    const getCallsStatusMock = vi.fn<(args: { id: string }) => Promise<{ status: string }>>(async () => ({ status: "success" }));
+    const signer = createWalletClient({ account: LOCAL_ACCOUNT, chain: mainnet, transport: http("https://rpc.example") }).extend(() => ({
+      sendCalls: sendCallsMock,
+      getCallsStatus: getCallsStatusMock,
+    }));
+    const config = createTestConfig(() => signer as never);
+    await connect(config, { connector: config.connectors[0]! });
+
+    const walletClient = await getWalletClient(config);
+    await expect(walletClient.sendCalls({ account: LOCAL_ACCOUNT.address, calls: [{ to: LOCAL_ACCOUNT.address }] })).resolves.toEqual({
+      id: "0xcalls",
+    });
+    await expect(sendCalls(config, { account: LOCAL_ACCOUNT.address, calls: [{ to: LOCAL_ACCOUNT.address }] })).resolves.toEqual({ id: "0xcalls" });
+    await expect(walletClient.getCallsStatus({ id: "0xcalls" })).resolves.toEqual({ status: "success" });
+    expect(sendCallsMock.mock.calls.map(([args]) => args.account)).toEqual([signer.account, signer.account]);
+  });
+
+  it("throws when no signer is available", async () => {
+    const config = createTestConfig(() => null);
+    await expect(config.connectors[0]!.connect()).rejects.toThrow(/not connected/i);
+    await expect(config.connectors[0]!.getClient!()).rejects.toThrow(/not connected/i);
+  });
+
+  it("rejects a signer without a valid account", async () => {
+    const config = createTestConfig(() => ({ chain: { id: 1 } }));
+    await expect(config.connectors[0]!.connect()).rejects.toThrow(/not connected/i);
+
+    const badConfig = createTestConfig(() => fakeSigner("not-an-address"));
+    await expect(badConfig.connectors[0]!.connect()).rejects.toThrow(/not connected/i);
   });
 
   it("ignores non-EVM accountsChanged events and emits valid account updates", async () => {
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider);
+    const config = createTestConfig(() => fakeSigner());
     const connector = config.connectors[0]!;
     await connector.connect();
 
-    const changeSpy = vi.fn();
-    const disconnectSpy = vi.fn();
+    const changeSpy = vi.fn<(data: unknown) => void>();
+    const disconnectSpy = vi.fn<() => void>();
     connector.emitter.on("change", changeSpy);
     connector.emitter.on("disconnect", disconnectSpy);
 
-    provider.emit("accountsChanged", ["So11111111111111111111111111111111111111112"]);
+    connector.onAccountsChanged(["So11111111111111111111111111111111111111112"]);
     expect(changeSpy).not.toHaveBeenCalled();
     expect(disconnectSpy).not.toHaveBeenCalled();
 
-    provider.emit("accountsChanged", ["0x2222222222222222222222222222222222222222"]);
-    expect(changeSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        accounts: ["0x2222222222222222222222222222222222222222"],
-      })
-    );
+    connector.onAccountsChanged(["0x2222222222222222222222222222222222222222"]);
+    expect(changeSpy).toHaveBeenCalledWith(expect.objectContaining({ accounts: ["0x2222222222222222222222222222222222222222"] }));
 
-    provider.emit("accountsChanged", []);
+    connector.onAccountsChanged([]);
     expect(disconnectSpy).toHaveBeenCalled();
   });
 
-  it("emits chain changes and supports switchChain", async () => {
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider);
+  it("switches chain through Web3Auth and emits the new chain", async () => {
+    let signer = fakeSigner();
+    const switchChain = vi.fn<(chainId: number) => Promise<void>>(async (chainId) => {
+      signer = fakeSigner(undefined, chainId);
+    });
+    const config = createTestConfig(() => signer, { switchChain });
     const connector = config.connectors[0]!;
     await connector.connect();
 
-    const changeSpy = vi.fn();
+    const changeSpy = vi.fn<(data: unknown) => void>();
     connector.emitter.on("change", changeSpy);
 
-    provider.emit("chainChanged", "0xaa36a7");
-    expect(changeSpy).toHaveBeenCalledWith(expect.objectContaining({ chainId: 11_155_111 }));
-
-    const switched = await connector.switchChain!({ chainId: 1 });
-    expect(switched.id).toBe(1);
-    expect(provider.chainId).toBe("0x1");
+    const switched = await connector.switchChain!({ chainId: sepolia.id });
+    expect(switched.id).toBe(sepolia.id);
+    expect(switchChain).toHaveBeenCalledWith(sepolia.id);
+    expect(changeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ accounts: ["0x1111111111111111111111111111111111111111"], chainId: sepolia.id })
+    );
   });
 
-  it("removes listeners from the previously bound provider on replacement", async () => {
-    let current: FakeProvider | null = new FakeProvider();
-    const first = current;
-    const config = createTestConfig(() => current);
-    const connector = config.connectors[0]!;
-    await connector.connect();
+  it("fails the switch when the signer stays on the old chain", async () => {
+    const config = createTestConfig(() => fakeSigner());
+    await expect(config.connectors[0]!.switchChain!({ chainId: sepolia.id })).rejects.toThrow(/switch/i);
+  });
 
-    current = new FakeProvider(["0x3333333333333333333333333333333333333333"]);
-    await connector.disconnect();
-    await connector.connect();
-
-    const changeSpy = vi.fn();
-    connector.emitter.on("change", changeSpy);
-    first!.emit("accountsChanged", ["0x4444444444444444444444444444444444444444"]);
-    expect(changeSpy).not.toHaveBeenCalled();
+  it("rejects a switch to a chain that wagmi does not know", async () => {
+    const switchChain = vi.fn<(chainId: number) => Promise<void>>(async () => undefined);
+    const config = createTestConfig(() => fakeSigner(), { switchChain });
+    await expect(config.connectors[0]!.switchChain!({ chainId: 999 })).rejects.toThrow(/not configured/i);
+    expect(switchChain).not.toHaveBeenCalled();
   });
 
   it("skips Web3Auth logout when disconnect originates from Web3Auth", async () => {
-    const onWagmiDisconnect = vi.fn(async () => undefined);
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider, {
+    const onWagmiDisconnect = vi.fn<() => Promise<void>>(async () => undefined);
+    const config = createTestConfig(() => fakeSigner(), {
       onWagmiDisconnect,
       getDisconnectOrigin: () => DISCONNECT_ORIGIN.WEB3AUTH,
     });
@@ -172,9 +190,8 @@ describe("createWeb3AuthConnector", () => {
   });
 
   it("awaits Web3Auth logout for wagmi-originated disconnect", async () => {
-    const onWagmiDisconnect = vi.fn(async () => undefined);
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider, {
+    const onWagmiDisconnect = vi.fn<() => Promise<void>>(async () => undefined);
+    const config = createTestConfig(() => fakeSigner(), {
       onWagmiDisconnect,
       getDisconnectOrigin: () => null,
     });
@@ -184,14 +201,12 @@ describe("createWeb3AuthConnector", () => {
     expect(onWagmiDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves provider listeners when explicit logout fails", async () => {
+  it("resets the disconnect origin when explicit logout fails", async () => {
     let origin: DisconnectOrigin = null;
-    const onWagmiDisconnect = vi.fn(async () => {
-      throw new Error("logout failed");
-    });
-    const provider = new FakeProvider();
-    const config = createTestConfig(() => provider, {
-      onWagmiDisconnect,
+    const config = createTestConfig(() => fakeSigner(), {
+      onWagmiDisconnect: async () => {
+        throw new Error("logout failed");
+      },
       getDisconnectOrigin: () => origin,
       setDisconnectOrigin: (next) => {
         origin = next;
@@ -200,25 +215,41 @@ describe("createWeb3AuthConnector", () => {
     const connector = config.connectors[0]!;
     await connector.connect();
 
-    const changeSpy = vi.fn();
-    connector.emitter.on("change", changeSpy);
-
     await expect(connector.disconnect()).rejects.toThrow(/logout failed/);
-
-    provider.emit("accountsChanged", ["0x2222222222222222222222222222222222222222"]);
-    expect(changeSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        accounts: ["0x2222222222222222222222222222222222222222"],
-      })
-    );
     expect(origin).toBeNull();
   });
 
-  it("reports unauthorized when provider is missing or empty", async () => {
+  it("clears the Wagmi connection when explicit logout disconnects locally before rejecting", async () => {
+    let current: FakeSigner | null = fakeSigner();
+    let origin: DisconnectOrigin = null;
+    const cleanupError = new Error("local cleanup failed");
+    const onWagmiDisconnect = vi.fn<() => Promise<void>>(async () => {
+      current = null;
+      throw cleanupError;
+    });
+    const config = createTestConfig(() => current, {
+      onWagmiDisconnect,
+      getDisconnectOrigin: () => origin,
+      setDisconnectOrigin: (next) => {
+        origin = next;
+      },
+    });
+    const connector = config.connectors[0]!;
+    await connect(config, { connector });
+    const disconnectOrigin = vi.fn<() => DisconnectOrigin>(() => origin);
+    connector.emitter.on("disconnect", disconnectOrigin);
+
+    await expect(disconnect(config, { connector })).rejects.toBe(cleanupError);
+
+    expect(config.state.status).toBe("disconnected");
+    expect(getConnections(config)).toHaveLength(0);
+    expect(disconnectOrigin).toHaveReturnedWith(DISCONNECT_ORIGIN.WAGMI);
+    expect(onWagmiDisconnect).toHaveBeenCalledTimes(1);
+    expect(origin).toBeNull();
+  });
+
+  it("reports unauthorized when the signer is missing", async () => {
     const missingConfig = createTestConfig(() => null);
     await expect(missingConfig.connectors[0]!.isAuthorized()).resolves.toBe(false);
-
-    const emptyConfig = createTestConfig(() => new FakeProvider([]));
-    await expect(emptyConfig.connectors[0]!.isAuthorized()).resolves.toBe(false);
   });
 });

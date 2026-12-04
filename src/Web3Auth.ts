@@ -2,7 +2,7 @@ import { CITADEL_SERVER_MAP, STORAGE_SERVER_MAP, STORAGE_SERVER_SOCKET_URL_MAP }
 import { EIP7702_SUPPORTED_SMART_ACCOUNT_TYPES, SMART_ACCOUNT_EIP_STANDARD } from "@toruslabs/ethereum-controllers";
 import { NodeDetailManager } from "@toruslabs/fetch-node-details";
 import { add0x, type Hex, remove0x } from "@toruslabs/metadata-helpers";
-import { AuthSessionManager, StorageManager } from "@toruslabs/session-manager";
+import { AuthSessionManager, type IStorageAdapter, MemoryStorage, STORAGE_KEYS, StorageManager } from "@toruslabs/session-manager";
 import { keccak256, Torus, TorusKey, VerifierParams } from "@toruslabs/torus.js";
 import {
   AUTH_ACTIONS,
@@ -17,22 +17,8 @@ import {
   version,
   WEB3AUTH_NETWORK,
 } from "@web3auth/auth";
-import { EthereumPrivateKeyProvider } from "@web3auth/ethereum-provider";
-import type {
-  AccountAbstractionMultiChainConfig,
-  ChainNamespaceType,
-  Connection,
-  ConnectorNamespaceType,
-  IProvider,
-  SmartAccountsConfig,
-} from "@web3auth/no-modal";
-import {
-  accountAbstractionProvider,
-  CommonJRPCProvider,
-  CONNECTOR_NAMESPACES,
-  SMART_ACCOUNT_WALLET_SCOPE,
-  WALLET_CONNECTORS,
-} from "@web3auth/no-modal";
+import type { AccountAbstractionMultiChainConfig, ChainNamespaceType, SmartAccountsConfig } from "@web3auth/no-modal";
+import { SMART_ACCOUNT_WALLET_SCOPE } from "@web3auth/no-modal";
 import deepmerge from "deepmerge";
 import { jwtDecode, JwtPayload } from "jwt-decode";
 import clonedeep from "lodash.clonedeep";
@@ -43,8 +29,9 @@ import URI from "urijs";
 import { Analytics, ANALYTICS_EVENTS, ANALYTICS_INTEGRATION_TYPE, ANALYTICS_SDK_NAME, CHAIN_NAMESPACES, log, sdkVersion } from "./base";
 import { InitializationError, LoginError, RequestError } from "./errors";
 import KeyStore from "./session/KeyStore";
-import KeyStoreAdapter from "./session/KeyStoreAdapter";
+import KeyStoreAdapter, { sanitizeKey } from "./session/KeyStoreAdapter";
 import {
+  CLEANUP_STORAGE_KEYS,
   deriveStorageNamespace,
   hasSessionClientIdMismatch,
   isStoredClientIdValid,
@@ -66,6 +53,8 @@ import {
   State,
   SubVerifierInfo,
   WalletLoginParams,
+  type WalletResult,
+  type Web3AuthEvent,
 } from "./types/interface";
 import { IWebBrowser } from "./types/IWebBrowser";
 import {
@@ -76,17 +65,35 @@ import {
   getHashQueryParams,
   getInitializationTrackData,
 } from "./utils";
-import { createNativeSolanaWallet } from "./wallets";
+import { buildWallet, type NativeSolanaWallet } from "./wallets";
 
 // Inlined from @web3auth/no-modal/base/utils to avoid loading the barrel file
 const isHexStrict = (hex: unknown): boolean => (typeof hex === "string" || typeof hex === "number") && /^(-)?0x[0-9a-f]*$/i.test(String(hex));
 
 const WEB3AUTH_REACT_NATIVE_SOURCE = "web3auth-react-native";
+const CHECKPOINT_SHARE_PREFIX = "share:";
+
+const isSessionHandle = (value: string | null | undefined): value is string => typeof value === "string" && /^(?:0x)?[\da-f]{64}$/i.test(value);
+
+type CitadelCredentials = { accessToken?: string | null; refreshToken?: string | null };
+type SessionAuthorization =
+  | { status: "authorized"; data: AuthSessionData }
+  | { status: "unavailable"; citadelBeforeAuthorize?: CitadelCredentials }
+  | { status: "unbound"; tokenReadError?: unknown };
 
 class Web3Auth implements IWeb3Auth {
   public ready = false;
 
-  private _connection: Connection | null = null;
+  private _connection: WalletResult | null = null;
+
+  private _solanaWallet: NativeSolanaWallet | null = null;
+
+  // Incremented by each wallet build and by logout, so a stale build cannot replace the connection.
+  private walletBuildId = 0;
+
+  private walletChainId: string | null = null;
+
+  private pendingSwitch: { chainId: string; promise: Promise<void> } | null = null;
 
   private options: SdkInitParams;
 
@@ -95,6 +102,8 @@ class Web3Auth implements IWeb3Auth {
   private keyStore: KeyStore;
 
   private storageAdapter: KeyStoreAdapter;
+
+  private cleanupStorage: KeyStoreAdapter;
 
   private state: State;
 
@@ -107,9 +116,24 @@ class Web3Auth implements IWeb3Auth {
   // AuthSessionManager has no sync sessionId getter — track connected state here.
   private currentSessionId: string | null = null;
 
-  private addVersionInUrls = true;
+  private activeSessionBackend?: "sfa" | "citadel";
 
-  private commonJRPCProvider?: CommonJRPCProvider;
+  // Track the SDK authorization through its binding check, not just token rotation.
+  private pendingAuthorization?: Promise<SessionAuthorization>;
+
+  private failedAuthorization?: Exclude<SessionAuthorization, { status: "authorized" }>;
+
+  private pendingCleanup?: Promise<boolean>;
+
+  private readonly pendingSessionWork = new Set<Promise<unknown>>();
+
+  private sessionGeneration = 0;
+
+  private localCleanupRequired = false;
+
+  private outgoingShareAlias?: string;
+
+  private addVersionInUrls = true;
 
   private projectConfig?: ProjectConfig;
 
@@ -171,16 +195,16 @@ class Web3Auth implements IWeb3Auth {
     this.options = options;
     this.webBrowser = webBrowser;
     this.keyStore = new KeyStore(storage);
-    this.storageAdapter = new KeyStoreAdapter(
-      this.keyStore,
-      deriveStorageNamespace({
-        redirectUrl: options.redirectUrl,
-        clientId: options.clientId,
-        network: options.network,
-        buildEnv: options.buildEnv,
-        sessionScope: options.sessionKey || "auth_store",
-      })
-    );
+    const namespace = deriveStorageNamespace({
+      redirectUrl: options.redirectUrl,
+      clientId: options.clientId,
+      network: options.network,
+      buildEnv: options.buildEnv,
+      sessionScope: options.sessionKey || "auth_store",
+    });
+    this.storageAdapter = new KeyStoreAdapter(this.keyStore, namespace);
+    // Historical shares can use any alias under namespace, so prefix rather than append.
+    this.cleanupStorage = new KeyStoreAdapter(this.keyStore, `cleanup_${namespace}`);
 
     this.analytics = new Analytics({ buildEnv: options.buildEnv });
     if (options.disableAnalytics) this.analytics.disable();
@@ -199,11 +223,19 @@ class Web3Auth implements IWeb3Auth {
   }
 
   get connected(): boolean {
-    return Boolean(this.currentSessionId);
+    return Boolean(this.currentSessionId && this._connection);
   }
 
-  get connection(): Connection | null {
+  get connection(): WalletResult | null {
     return this._connection;
+  }
+
+  /**
+   * Wallet Standard wallet for the Solana React hooks.
+   * @internal
+   */
+  get solanaWallet(): NativeSolanaWallet | null {
+    return this._solanaWallet;
   }
 
   get currentChainId(): string | null {
@@ -251,14 +283,34 @@ class Web3Auth implements IWeb3Auth {
     return `${this.options.dashboardUrl}/v${version.split(".")[0]}`;
   }
 
-  on(event: "connected" | "disconnected", listener: () => void): this {
+  private get sessionKeyPrefix(): string {
+    return this.options.sessionKey || "auth_store";
+  }
+
+  private get sessionStorageAliases(): string[] {
+    return [
+      ...Object.values(STORAGE_KEYS).map((key) => this.citadelStorageAlias(key)),
+      SESSION_STORAGE_KEYS.CLIENT_ID,
+      SESSION_STORAGE_KEYS.IS_SFA,
+      SESSION_STORAGE_KEYS.SFA_SESSION_ID,
+    ];
+  }
+
+  private get outgoingShareFromUser(): string | undefined {
+    const userInfo = this.state.userInfo;
+    if (!userInfo?.dappShare) return undefined;
+    const alias = userInfo.groupedAuthConnectionId || userInfo.authConnectionId;
+    return this.isShareAlias(alias) ? alias : undefined;
+  }
+
+  on(event: Web3AuthEvent, listener: () => void): this {
     const listeners = this._listeners.get(event) ?? new Set<() => void>();
     this._listeners.set(event, listeners);
     listeners.add(listener);
     return this;
   }
 
-  removeListener(event: "connected" | "disconnected", listener: () => void): this {
+  removeListener(event: Web3AuthEvent, listener: () => void): this {
     this._listeners.get(event)?.delete(listener);
     return this;
   }
@@ -285,22 +337,7 @@ class Web3Auth implements IWeb3Auth {
     });
 
     try {
-      const isSFA = await this.checkIsSFAFromStorage();
-      const citadelServerUrl = this.options.citadelServerUrl;
-      if (!citadelServerUrl) throw InitializationError.invalidParams("citadelServerUrl is required");
-
-      // Same adapter for all four slots so refreshToken uses KeyStore instead of web CookieStorage.
-      this.sessionManager = new AuthSessionManager({
-        storageKeyPrefix: this.options.sessionKey || "auth_store",
-        apiClientConfig: { baseURL: citadelServerUrl },
-        storage: {
-          sessionId: this.storageAdapter,
-          accessToken: this.storageAdapter,
-          refreshToken: this.storageAdapter,
-          idToken: this.storageAdapter,
-        },
-        accessTokenProvider: this.options.accessTokenProvider,
-      });
+      this.sessionManager = this.createSessionManager();
 
       try {
         this.projectConfig = await fetchProjectConfig(
@@ -327,73 +364,63 @@ class Web3Auth implements IWeb3Auth {
         "authConnectionId"
       );
 
-      await this.setupCommonJRPCProvider();
-
       this.analytics.setGlobalProperties({ team_id: this.projectConfig.teamId });
 
-      // SFA: restore from legacy session-service KeyStore entry.
-      // Citadel: restore from AuthSessionManager tokens.
-      if (isSFA) {
-        this.sfaSessionManager = new StorageManager<AuthSessionData>({
-          sessionServerBaseUrl: this.requireStorageServerUrl(),
-          sessionTime: this.options.sessionTime,
-          sessionNamespace: "sfa",
+      // A previous cleanup may have been interrupted before an existing handle was erased.
+      const finishInitCleanup = (beforeErase?: () => Promise<void>) =>
+        this.finishLocalSessionCleanup({ duringInit: true, beforeErase }).catch((e) => {
+          // Remain disconnected; either login path or explicit logout can retry the erase.
+          log.error("Error clearing local session during init: ", e);
         });
+      const checkpoint = await this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING);
+      let hasMalformedSessionHandle = false;
+      if (checkpoint) {
+        if (checkpoint.startsWith(CHECKPOINT_SHARE_PREFIX)) {
+          const alias = checkpoint.slice(CHECKPOINT_SHARE_PREFIX.length);
+          if (this.isShareAlias(alias)) this.outgoingShareAlias = alias;
+        }
+        await finishInitCleanup();
+      } else if (await this.checkIsSFAFromStorage()) {
         const sessionId = await this.storageAdapter.get(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
-        if (sessionId) {
+        if (isSessionHandle(sessionId)) {
+          this.sfaSessionManager = this.createSfaSessionManager();
           this.sfaSessionManager.setSessionId(add0x(sessionId));
+          this.activeSessionBackend = "sfa";
           this.currentSessionId = sessionId;
-          const data = await this.authorizeSession();
-          if (Object.keys(data).length > 0) {
-            await this.applyAuthorizedSessionData(data);
-            const finalPrivKey = this.getFinalPrivKey();
-            if (!finalPrivKey) return;
-            this._connection = await this.getWallet(finalPrivKey);
-          } else {
-            try {
-              await this.clearNamespacedSessionAliases();
-            } catch (e) {
-              if (!(await this.handleKeyStoreCorruptedError(e))) {
-                throw e;
-              }
-              this.analytics.track({
-                event: ANALYTICS_EVENTS.SDK_INITIALIZATION_KEYSTORE_CORRUPTED,
-                properties: getErrorAnalyticsProperties(e),
-              });
-            }
-            this.currentSessionId = null;
-            this.updateState({
-              currentChainId: this.currentChainId,
-              idToken: null,
-              accessToken: null,
-              refreshToken: null,
-            });
-            this._connection = null;
-          }
+        } else if (sessionId !== null) {
+          hasMalformedSessionHandle = true;
         }
       } else {
-        const sessionId = await this.sessionManager.getSessionId();
-        if (sessionId) {
+        const sessionId = await this.storageAdapter.get(this.citadelStorageAlias(STORAGE_KEYS.SESSION_ID));
+        if (isSessionHandle(sessionId)) {
+          this.activeSessionBackend = "citadel";
           this.currentSessionId = sessionId;
-          const data = await this.authorizeSession();
-          if (Object.keys(data).length > 0) {
-            await this.applyAuthorizedSessionData(data);
+        } else if (sessionId !== null) {
+          hasMalformedSessionHandle = true;
+        }
+      }
+      if (hasMalformedSessionHandle) await finishInitCleanup();
+      if (this.currentSessionId) {
+        const generation = this.sessionGeneration;
+        const result = await this.getPendingAuthorization();
+        if (this.isCurrentSessionGeneration(generation) && !this.pendingCleanup) {
+          if (result.status === "authorized") {
             const finalPrivKey = this.getFinalPrivKey();
             if (!finalPrivKey) return;
-            this._connection = await this.getWallet(finalPrivKey);
-          } else {
-            await this.clearNamespacedSessionAliases();
-            this.currentSessionId = null;
-            this.updateState({
-              currentChainId: this.currentChainId,
-              idToken: null,
-              accessToken: null,
-              refreshToken: null,
+            await this.runTrackedSessionWork(generation, async () => {
+              const wallet = await this.getWallet(finalPrivKey);
+              if (this.isCurrentSessionGeneration(generation)) this._connection = wallet;
             });
-            this._connection = null;
+          } else {
+            if ("tokenReadError" in result) throw result.tokenReadError;
+            await finishInitCleanup(
+              result.status === "unavailable" ? () => this.revokeSessionCredentials(false, result.citadelBeforeAuthorize) : undefined
+            );
           }
         }
       }
+      // The cleanup caller receives the error; the next login retries any unfinished erase.
+      if (this.pendingCleanup) await this.pendingCleanup.catch(() => undefined);
       this.ready = true;
       if (this.connected) this.emit("connected");
 
@@ -417,73 +444,8 @@ class Web3Auth implements IWeb3Auth {
   }
 
   async logout(): Promise<void> {
-    if (!this.currentSessionId) {
-      throw LoginError.userNotLoggedIn();
-    }
-
-    this.analytics.track({
-      event: ANALYTICS_EVENTS.LOGOUT_STARTED,
-    });
-
-    try {
-      const currentUserInfo = this.userInfo();
-      const isSFA = await this.checkIsSFAFromStorage();
-
-      // Remote invalidation is best-effort. An expired or unreachable session
-      // must still clear this project's namespace.
-      if (isSFA) {
-        try {
-          await this.sfaSessionManager!.invalidateSession();
-        } catch (e) {
-          log.error("Error invalidating SFA session: ", e);
-        }
-        try {
-          await this.storageAdapter.remove(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
-          await this.clearSFAFromStorage();
-        } catch (e) {
-          if (!(await this.handleKeyStoreCorruptedError(e))) {
-            throw e;
-          }
-          this.analytics.track({
-            event: ANALYTICS_EVENTS.LOGOUT_KEYSTORE_CORRUPTED,
-            properties: getErrorAnalyticsProperties(e),
-          });
-        }
-      } else {
-        try {
-          await this.sessionManager.logout();
-        } catch (e) {
-          log.error("Error during session logout: ", e);
-        }
-      }
-      await this.clearNamespacedSessionAliases();
-
-      try {
-        if (currentUserInfo && currentUserInfo.authConnectionId && currentUserInfo.dappShare && currentUserInfo.dappShare.length > 0) {
-          const verifier = currentUserInfo.groupedAuthConnectionId || currentUserInfo.authConnectionId;
-          await this.storageAdapter.remove(verifier);
-        }
-      } catch (e) {
-        if (!(await this.handleKeyStoreCorruptedError(e))) {
-          throw e;
-        }
-        this.analytics.track({
-          event: ANALYTICS_EVENTS.LOGOUT_KEYSTORE_CORRUPTED,
-          properties: getErrorAnalyticsProperties(e),
-        });
-      }
-
-      await this.clearLocalSessionState();
-      this.analytics.track({
-        event: ANALYTICS_EVENTS.LOGOUT_COMPLETED,
-      });
-    } catch (e) {
-      this.analytics.track({
-        event: ANALYTICS_EVENTS.LOGOUT_FAILED,
-        properties: getErrorAnalyticsProperties(e),
-      });
-      throw e;
-    }
+    this.sessionGeneration += 1;
+    if (!(await this.runSessionCleanup())) throw LoginError.userNotLoggedIn();
   }
 
   async launchWalletServices(path: string | null = "wallet"): Promise<void> {
@@ -660,6 +622,7 @@ class Web3Auth implements IWeb3Auth {
     if (!this.currentSessionId) {
       throw LoginError.userNotLoggedIn();
     }
+    const generation = this.sessionGeneration;
     await this.refreshSession();
     if (this.state.userInfo?.isMfaEnabled) {
       throw LoginError.mfaAlreadyEnabled();
@@ -706,17 +669,19 @@ class Web3Auth implements IWeb3Auth {
         throw LoginError.loginFailed(error || "SessionId is missing");
       }
 
-      await this.setCitadelTokens({
+      await this.setCitadelTokens(generation, {
         sessionId: add0x(sessionId),
         accessToken: accessToken || "",
         refreshToken: refreshToken || "",
         idToken: idToken || "",
       });
+      this.assertNotLoggedOut(generation);
       this.currentSessionId = sessionId;
 
       await this.refreshSession();
 
-      await this.storeDappShare();
+      await this.runTrackedSessionWork(generation, () => this.saveSessionShare());
+      this.assertNotLoggedOut(generation);
 
       this.analytics.track({
         event: ANALYTICS_EVENTS.MFA_ENABLEMENT_COMPLETED,
@@ -740,6 +705,7 @@ class Web3Auth implements IWeb3Auth {
     if (!this.currentSessionId) {
       throw LoginError.userNotLoggedIn();
     }
+    const generation = this.sessionGeneration;
     await this.refreshSession();
     // manageMFA requires MFA already enabled; use enableMFA() first when it is not.
     if (!this.state.userInfo?.isMfaEnabled) {
@@ -799,14 +765,17 @@ class Web3Auth implements IWeb3Auth {
         throw LoginError.loginFailed(error);
       }
       if (sessionId) {
-        await this.setCitadelTokens({
+        await this.setCitadelTokens(generation, {
           sessionId: add0x(sessionId),
           accessToken: accessToken || "",
           refreshToken: refreshToken || "",
           idToken: idToken || "",
         });
+        this.assertNotLoggedOut(generation);
         this.currentSessionId = sessionId;
         await this.refreshSession();
+      } else if (!this.isCurrentSessionGeneration(generation)) {
+        await this.rejectSupersededCitadelCallback({ accessToken, refreshToken });
       }
 
       this.analytics.track({
@@ -875,53 +844,36 @@ class Web3Auth implements IWeb3Auth {
   }
 
   public async refreshSession(): Promise<void> {
-    const data = await this.authorizeSession();
-    if (!data || Object.keys(data).length === 0) {
-      try {
-        await this.sessionManager.logout();
-      } catch (e) {
-        // session may already be invalid on the server
-        log.error("Error during session refresh: ", e);
-      }
-      await this.clearNamespacedSessionAliases();
-      await this.clearLocalSessionState();
+    if (this.pendingCleanup || this.localCleanupRequired) {
+      await this.runSessionCleanup(false);
       throw LoginError.userNotLoggedIn();
     }
-    this.updateState({ ...data, currentChainId: this.currentChainId });
-    await this.syncSessionTokensToState();
+    const result = await this.getPendingAuthorization();
+    if (!this.pendingCleanup) {
+      if (result.status === "authorized") return;
+      if ("tokenReadError" in result) throw result.tokenReadError;
+      this.sessionGeneration += 1;
+    }
+    await this.runSessionCleanup(false);
+    throw LoginError.userNotLoggedIn();
   }
 
-  public async connectTo(loginParams: SdkLoginParams): Promise<Connection | null> {
-    // connectTo while connected is an explicit account switch. A failed remote
-    // logout must not keep the old namespace or block the next login.
-    if (this.currentSessionId) {
-      try {
-        await this.logout();
-      } catch (e) {
-        log.error("Error during account switch logout: ", e);
-        try {
-          await this.clearNamespacedSessionAliases();
-        } catch (clearError) {
-          log.error("Error clearing session namespace during account switch: ", clearError);
-        }
-        if (this.currentSessionId) await this.clearLocalSessionState();
-      }
-    }
+  public async connectTo(loginParams: SdkLoginParams): Promise<WalletResult | null> {
+    if (!this.ready) throw InitializationError.notInitialized("Please call init first.");
+    const generation = ++this.sessionGeneration;
+    await this.runSessionCleanup();
+    this.assertNotLoggedOut(generation);
 
     const isSFA = !!loginParams.idToken;
 
-    let connection: Connection | null = null;
+    let connection: WalletResult | null = null;
     if (isSFA) {
       const idToken = loginParams.idToken;
       const authConnectionId = loginParams.authConnectionId;
       if (!idToken) throw InitializationError.invalidParams("idToken is required");
       if (!authConnectionId) throw InitializationError.invalidParams("authConnectionId is required");
       // Keep citadel sessionManager intact; SFA uses its own StorageManager on session-service.
-      this.sfaSessionManager = new StorageManager<AuthSessionData>({
-        sessionServerBaseUrl: this.requireStorageServerUrl(),
-        sessionTime: this.options.sessionTime,
-        sessionNamespace: "sfa",
-      });
+      this.sfaSessionManager = this.createSfaSessionManager();
       if (loginParams.groupedAuthConnectionId) {
         const aggregateLoginParams: SdkLoginParams = {
           authConnection: AUTH_CONNECTION.CUSTOM,
@@ -934,17 +886,28 @@ class Web3Auth implements IWeb3Auth {
             idToken,
           },
         ];
-        connection = await this.connect(aggregateLoginParams, subVerifierInfoArray);
+        connection = await this.connect(aggregateLoginParams, generation, subVerifierInfoArray);
       } else {
-        connection = await this.connect(loginParams);
+        connection = await this.connect(loginParams, generation);
       }
     } else {
-      connection = await this.login(loginParams);
+      connection = await this.login(loginParams, generation);
     }
 
+    this.assertNotLoggedOut(generation);
     this._connection = connection;
     if (this.connected) this.emit("connected");
     return connection;
+  }
+
+  /** Switches to a configured chain. When connected, rebuilds the wallet and emits `connectionUpdated`. */
+  public switchChain({ chainId }: { chainId: string }): Promise<void> {
+    if (this.pendingSwitch?.chainId === chainId) return this.pendingSwitch.promise;
+    const promise = this.applyChainSwitch(chainId).finally(() => {
+      if (this.pendingSwitch?.promise === promise) this.pendingSwitch = null;
+    });
+    this.pendingSwitch = { chainId, promise };
+    return promise;
   }
 
   public setAnalyticsProperties(properties: Record<string, unknown>) {
@@ -1099,71 +1062,11 @@ class Web3Auth implements IWeb3Auth {
     this.options.sessionTime = 86400;
   }
 
-  protected async getWallet(privateKey: string): Promise<Connection> {
-    if (this.currentChainNamespace === CHAIN_NAMESPACES.SOLANA) {
-      const solanaChainConfigs = (this.options.chains || []).filter((chain) => chain.chainNamespace === CHAIN_NAMESPACES.SOLANA);
-      const solanaWallet = await createNativeSolanaWallet({
-        privateKey,
-        solanaChainConfigs,
-        // Fallback when Wallet Standard callers omit `chain`; preferred path uses chain config rpcTarget.
-        getRpcUrl: () => this.currentChain?.rpcTarget,
-      });
-      return {
-        ethereumProvider: null,
-        solanaWallet,
-        connectorName: WALLET_CONNECTORS.AUTH,
-        connectorNamespace: CONNECTOR_NAMESPACES.SOLANA,
-      };
-    }
-
-    const chain = this.currentChain;
-    if (!chain) throw InitializationError.invalidParams("current chain is required");
-    const eoaProvider = new EthereumPrivateKeyProvider({
-      config: {
-        keyExportEnabled: this.projectConfig?.enableKeyExport,
-        chainConfig: chain,
-      },
-    });
-    await eoaProvider.setupProvider(privateKey);
-
-    // EIP-155: optional AA wrapping, then expose the common EIP-1193 proxy.
-    if (this.currentChainNamespace === CHAIN_NAMESPACES.EIP155) {
-      let ethereumProvider: IProvider = eoaProvider;
-      const is7702SmartAccount = this.options.accountAbstractionConfig?.smartAccountEipStandard === SMART_ACCOUNT_EIP_STANDARD.EIP_7702;
-      // EIP-7702 uses EOA + 5792/7702 RPC only; skip ERC-4337 AA provider wrapping
-      if (this.options.accountAbstractionConfig && !is7702SmartAccount) {
-        const aaChainIds = new Set(this.options.accountAbstractionConfig?.chains?.map((chain) => chain.chainId) || []);
-        const configuredChains = this.options.chains;
-        if (!configuredChains) throw InitializationError.invalidParams("chains are required");
-        const aaProvider = await accountAbstractionProvider({
-          accountAbstractionConfig: this.options.accountAbstractionConfig,
-          provider: eoaProvider,
-          chain,
-          chains: configuredChains.filter((configuredChain) => aaChainIds.has(configuredChain.chainId)),
-        });
-        ethereumProvider = aaProvider;
-      }
-
-      this.commonJRPCProvider?.updateProviderEngineProxy(ethereumProvider);
-      return {
-        ethereumProvider: this.commonJRPCProvider ?? ethereumProvider,
-        solanaWallet: null,
-        connectorName: WALLET_CONNECTORS.AUTH,
-        connectorNamespace: CONNECTOR_NAMESPACES.EIP155,
-      };
-    }
-
-    // OTHER (and any non-Solana / non-EIP-155 namespace): keep the EOA provider for key/RPC
-    // access, but do not wrap AA or claim an EIP-155 connector namespace.
-    // Mirrors the previous WalletResult OTHER branch (provider set, signer null).
-    this.commonJRPCProvider?.updateProviderEngineProxy(eoaProvider as IProvider);
-    return {
-      ethereumProvider: this.commonJRPCProvider ?? eoaProvider,
-      solanaWallet: null,
-      connectorName: WALLET_CONNECTORS.AUTH,
-      // CONNECTOR_NAMESPACES has no OTHER; preserve the chain namespace at runtime.
-      connectorNamespace: this.currentChainNamespace as ConnectorNamespaceType,
-    };
+  protected async getWallet(privateKey: string): Promise<WalletResult> {
+    const result = await this.loadWallet(privateKey);
+    // A logout or a newer build started during setup.
+    if (!result) throw LoginError.userNotLoggedIn();
+    return result;
   }
 
   protected initWalletServicesConfig(projectConfig: ProjectConfig) {
@@ -1213,25 +1116,144 @@ class Web3Auth implements IWeb3Auth {
     };
   }
 
-  protected async setupCommonJRPCProvider() {
-    const chain = this.currentChain;
-    const chains = this.options.chains;
-    if (!chain || !chains) throw InitializationError.invalidParams("chain config is required");
-    this.commonJRPCProvider = await CommonJRPCProvider.getProviderInstance({
-      chain,
-      chains,
-    });
-
-    // sync chainId
-    this.commonJRPCProvider.on("chainChanged", (chainId) => this.setCurrentChain(chainId));
+  private isShareAlias(alias: string | null | undefined): alias is string {
+    // Historical verifier aliases are raw; compare the actual native key shape.
+    if (!alias) return false;
+    const nativeAlias = sanitizeKey(alias);
+    return !this.sessionStorageAliases.some((key) => sanitizeKey(key) === nativeAlias);
   }
 
-  private emit(event: "connected" | "disconnected"): void {
+  private runSessionCleanup(trackAnalytics = true): Promise<boolean> {
+    this.pendingCleanup ??= this.drainSessionWork()
+      .then(() => this.cleanupSessionIfNeeded(trackAnalytics))
+      .finally(() => {
+        this.pendingCleanup = undefined;
+      });
+    return this.pendingCleanup;
+  }
+
+  private async cleanupSessionIfNeeded(trackAnalytics: boolean): Promise<boolean> {
+    const active = Boolean(this.currentSessionId);
+    if (!active && !this.localCleanupRequired && !(await this.hasSessionResidue())) {
+      this.failedAuthorization = undefined;
+      return false;
+    }
+
+    if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_STARTED });
+    try {
+      const authorization = (await this.pendingAuthorization) ?? this.failedAuthorization;
+      this.failedAuthorization = undefined;
+      const unavailable = authorization?.status === "unavailable" ? authorization : undefined;
+      // A retry after an interrupted (possibly unbound) cleanup is local-only.
+      const canRevoke =
+        !this.localCleanupRequired &&
+        authorization?.status !== "unbound" &&
+        (await this.readCleanupEvidence(CLEANUP_STORAGE_KEYS.CLEANUP_PENDING, this.cleanupStorage)) === null;
+      await this.finishLocalSessionCleanup({
+        beforeErase: canRevoke ? () => this.revokeSessionCredentials(active && !unavailable, unavailable?.citadelBeforeAuthorize) : undefined,
+      });
+      if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_COMPLETED });
+      return true;
+    } catch (e) {
+      if (trackAnalytics) this.analytics.track({ event: ANALYTICS_EVENTS.LOGOUT_FAILED, properties: getErrorAnalyticsProperties(e) });
+      throw e;
+    }
+  }
+
+  private isCurrentSessionGeneration(generation: number): boolean {
+    return generation === this.sessionGeneration;
+  }
+
+  private assertNotLoggedOut(generation: number): void {
+    if (!this.isCurrentSessionGeneration(generation)) throw LoginError.userNotLoggedIn();
+  }
+
+  private runTrackedSessionWork(generation: number, work: () => Promise<void>): Promise<void> {
+    this.assertNotLoggedOut(generation);
+    if (this.pendingCleanup || this.localCleanupRequired) throw LoginError.userNotLoggedIn();
+    const pending = work().finally(async () => {
+      await this.storageAdapter.drainWrites();
+      this.pendingSessionWork.delete(pending);
+    });
+    this.pendingSessionWork.add(pending);
+    return pending;
+  }
+
+  private async drainSessionWork(): Promise<void> {
+    await Promise.allSettled(this.pendingSessionWork);
+    await this.storageAdapter.drainWrites();
+  }
+
+  private async readCleanupEvidence(key: string, storage = this.storageAdapter): Promise<string | null | undefined> {
+    try {
+      return await storage.get(key);
+    } catch (e) {
+      // An unreadable alias is not evidence of ownership or absence.
+      log.error("Error reading session cleanup evidence: ", e);
+      return undefined;
+    }
+  }
+
+  private async readCitadelCredentials(): Promise<CitadelCredentials> {
+    const [accessToken, refreshToken] = await Promise.all([
+      this.readCleanupEvidence(this.citadelStorageAlias(STORAGE_KEYS.ACCESS_TOKEN)),
+      this.readCleanupEvidence(this.citadelStorageAlias(STORAGE_KEYS.REFRESH_TOKEN)),
+    ]);
+    return { accessToken, refreshToken };
+  }
+
+  private async revokeSessionCredentials(allowActiveHosted: boolean, beforeAuthorize?: CitadelCredentials): Promise<void> {
+    const [binding, sfaId, citadelId, current] = await Promise.all([
+      this.readCleanupEvidence(SESSION_STORAGE_KEYS.CLIENT_ID),
+      this.readCleanupEvidence(SESSION_STORAGE_KEYS.SFA_SESSION_ID),
+      this.readCleanupEvidence(this.citadelStorageAlias(STORAGE_KEYS.SESSION_ID)),
+      this.readCitadelCredentials(),
+    ]);
+    if (binding !== this.options.clientId) return;
+
+    // Only fall back if authorize cleared the entire token pair, not if a fresh read failed.
+    const { accessToken, refreshToken } =
+      current.accessToken === null && current.refreshToken === null && beforeAuthorize ? beforeAuthorize : current;
+
+    if (isSessionHandle(sfaId)) {
+      try {
+        const manager = this.sfaSessionManager ?? this.createSfaSessionManager();
+        manager.setSessionId(add0x(sfaId));
+        await manager.invalidateSession();
+      } catch (e) {
+        log.error("Error during SFA session logout: ", e);
+      }
+    }
+
+    try {
+      const activeHosted = allowActiveHosted && this.activeSessionBackend === "citadel" && sfaId === null;
+      const matchingHandle = isSessionHandle(citadelId) && this.currentSessionId !== null && add0x(citadelId) === add0x(this.currentSessionId);
+      const hasStoredCredential = Boolean(accessToken?.trim() || refreshToken?.trim());
+      const canUseActiveManager = activeHosted && matchingHandle && accessToken !== undefined && refreshToken !== undefined;
+      if (canUseActiveManager && (hasStoredCredential || this.options.accessTokenProvider)) {
+        // The active manager retains its logout/refresh ordering and the supported app callback.
+        await this.sessionManager.logout();
+      } else {
+        await this.revokeCitadelSnapshot({ accessToken, refreshToken });
+      }
+    } catch (e) {
+      log.error("Error during Citadel session logout: ", e);
+    }
+  }
+
+  private async revokeCitadelSnapshot({ accessToken, refreshToken }: CitadelCredentials): Promise<void> {
+    if (!accessToken?.trim() && !refreshToken?.trim()) return;
+    const storage = new MemoryStorage();
+    if (accessToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.ACCESS_TOKEN), accessToken);
+    if (refreshToken?.trim()) await storage.set(this.citadelStorageAlias(STORAGE_KEYS.REFRESH_TOKEN), refreshToken);
+    await this.createSessionManager(storage).logout();
+  }
+
+  private emit(event: Web3AuthEvent): void {
     this._listeners.get(event)?.forEach((l) => l());
   }
 
-  private async login(loginParams: SdkLoginParams): Promise<Connection | null> {
-    if (!this.ready) throw InitializationError.notInitialized("Please call init first.");
+  private async login(loginParams: SdkLoginParams, generation: number): Promise<WalletResult | null> {
     if (!this.options.redirectUrl) throw InitializationError.invalidParams("redirectUrl is required");
     if (!loginParams.authConnection) throw InitializationError.invalidParams("authConnection is required");
 
@@ -1250,17 +1272,8 @@ class Web3Auth implements IWeb3Auth {
     });
 
     try {
-      // check for share
-      if (this.options.authConnectionConfig) {
-        const authConnectionConfigItem = this.options.authConnectionConfig[0];
-        if (authConnectionConfigItem) {
-          const share = await this.storageAdapter.get(authConnectionConfigItem.authConnectionId);
-          if (share) {
-            loginParams.dappShare = share;
-          }
-        }
-      }
-
+      // Do not attach a historical share just because its verifier matches the
+      // next login. The browser has not identified the incoming user yet.
       const dataObject: AuthRequestPayload = {
         actionType: AUTH_ACTIONS.LOGIN,
         options: this.options,
@@ -1280,17 +1293,19 @@ class Web3Auth implements IWeb3Auth {
         throw LoginError.loginFailed(error || "SessionId is missing");
       }
 
-      await this.setCitadelTokens({
+      await this.setCitadelTokens(generation, {
         sessionId: add0x(sessionId),
         accessToken: accessToken || "",
         refreshToken: refreshToken || "",
         idToken: idToken || "",
       });
+      this.assertNotLoggedOut(generation);
       this.currentSessionId = sessionId;
 
       await this.refreshSession();
 
-      await this.storeDappShare();
+      await this.runTrackedSessionWork(generation, () => this.saveSessionShare());
+      this.assertNotLoggedOut(generation);
 
       const finalPrivKey = this.getFinalPrivKey();
       if (!finalPrivKey) throw LoginError.loginFailed("final private key not found");
@@ -1314,55 +1329,22 @@ class Web3Auth implements IWeb3Auth {
     }
   }
 
-  /**
-   * Clears local session and connection state and notifies listeners.
-   * Used by logout and failed session refresh; does not perform remote logout.
-   */
-  private async clearLocalSessionState(): Promise<void> {
+  private clearLocalSessionState(): void {
+    const wasConnected = this.connected;
+    const currentChainId = this.currentChainId;
     this.currentSessionId = null;
-
-    // re-setup commonJRPCProvider
-    const provider = this.commonJRPCProvider;
-    if (!provider) throw InitializationError.notInitialized();
-    provider.removeAllListeners();
-    await this.setupCommonJRPCProvider();
+    this.activeSessionBackend = undefined;
+    this.failedAuthorization = undefined;
+    this.walletBuildId++;
+    this.walletChainId = null;
+    this.pendingSwitch = null;
     this._connection = null;
+    this._solanaWallet = null;
+    this.updateState({ currentChainId });
+    this.sfaSessionManager = undefined;
+    this.sessionManager = this.createSessionManager();
 
-    this.updateState({
-      privKey: "",
-      coreKitKey: "",
-      coreKitEd25519PrivKey: "",
-      ed25519PrivKey: "",
-      walletKey: "",
-      oAuthPrivateKey: "",
-      tKey: "",
-      metadataNonce: "",
-      keyMode: undefined,
-      userInfo: {
-        name: "",
-        profileImage: "",
-        dappShare: "",
-        idToken: "",
-        oAuthIdToken: "",
-        oAuthAccessToken: "",
-        appState: "",
-        email: "",
-        userId: "",
-        authConnection: "",
-        authConnectionId: "",
-        groupedAuthConnectionId: "",
-        isMfaEnabled: false,
-      },
-      authToken: "",
-      sessionId: "",
-      signatures: [],
-      currentChainId: this.currentChainId,
-      idToken: null,
-      accessToken: null,
-      refreshToken: null,
-    });
-
-    this.emit("disconnected");
+    if (wasConnected) this.emit("disconnected");
   }
 
   /**
@@ -1371,12 +1353,11 @@ class Web3Auth implements IWeb3Auth {
    * @param subVerifierInfoArray - The sub-verifier information array.
    * @returns The connected user information.
    */
-  private async connect(loginParams: SdkLoginParams, subVerifierInfoArray?: SubVerifierInfo[]): Promise<Connection | null> {
-    const idToken = loginParams.idToken;
-    const authConnectionId = loginParams.authConnectionId;
+  private async connect(loginParams: SdkLoginParams, generation: number, subVerifierInfoArray?: SubVerifierInfo[]): Promise<WalletResult | null> {
+    const { idToken, authConnectionId } = loginParams;
     if (!idToken) throw InitializationError.invalidParams("idToken is required");
     if (!authConnectionId) throw InitializationError.invalidParams("authConnectionId is required");
-    const torusKey = await this.getTorusKey({ ...loginParams, idToken, authConnectionId }, subVerifierInfoArray);
+    const torusKey = await this.getTorusKey(loginParams, subVerifierInfoArray);
     const privateKey = torusKey.finalKeyData?.privKey ?? torusKey.oAuthKeyData?.privKey;
     if (!privateKey) throw LoginError.loginFailed("final private key not found");
     const decodedUserInfo = jwtDecode<JwtPayload & { email?: string; name?: string; nickname?: string; picture?: string; user_id?: string }>(idToken);
@@ -1403,14 +1384,28 @@ class Web3Auth implements IWeb3Auth {
     };
     // SFA sessions are minted client-side on session-service and keyed in KeyStore for rehydrate.
     const sessionId = StorageManager.generateRandomSessionKey();
-    this.sfaSessionManager!.setSessionId(add0x(sessionId));
-    await this.sfaSessionManager!.createSession(authSessionData);
-    await Promise.all([
-      this.storageAdapter.set(SESSION_STORAGE_KEYS.SFA_SESSION_ID, sessionId),
-      this.storageAdapter.set(SESSION_STORAGE_KEYS.IS_SFA, "true"),
-      this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId),
-    ]);
+    this.assertNotLoggedOut(generation);
+    const manager = this.sfaSessionManager!;
+    manager.setSessionId(add0x(sessionId));
+    await manager.createSession(authSessionData);
+    if (!this.isCurrentSessionGeneration(generation)) {
+      try {
+        await manager.invalidateSession();
+      } catch (e) {
+        log.error("Error revoking superseded SFA session: ", e);
+      }
+      throw LoginError.userNotLoggedIn();
+    }
+    await this.runTrackedSessionWork(generation, async () => {
+      await Promise.all([
+        this.storageAdapter.set(SESSION_STORAGE_KEYS.SFA_SESSION_ID, sessionId),
+        this.storageAdapter.set(SESSION_STORAGE_KEYS.IS_SFA, "true"),
+        this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId),
+      ]);
+    });
+    this.assertNotLoggedOut(generation);
     this.currentSessionId = sessionId;
+    this.activeSessionBackend = "sfa";
 
     this.updateState({
       ...authSessionData,
@@ -1517,6 +1512,32 @@ class Web3Auth implements IWeb3Auth {
     this.updateState({ ...this.state, currentChainId: chainId });
   }
 
+  /** Builds the wallet for the current chain. Returns null when a newer build or a logout started first. */
+  private async loadWallet(privateKey: string): Promise<WalletResult | null> {
+    const buildId = ++this.walletBuildId;
+    const chain = this.currentChain;
+    if (!chain) throw InitializationError.invalidParams("current chain is required");
+    const chains = this.options.chains;
+    if (!chains) throw InitializationError.invalidParams("chains are required");
+    const built = await buildWallet({
+      privateKey,
+      chain,
+      chains,
+      keyExportEnabled: this.options.walletServicesConfig?.enableKeyExport ?? this.projectConfig?.enableKeyExport,
+      accountAbstractionConfig: this.options.accountAbstractionConfig,
+    });
+    if (buildId !== this.walletBuildId) return null;
+    this.walletChainId = chain.chainId;
+
+    if (built.chainNamespace === CHAIN_NAMESPACES.SOLANA) {
+      const { solanaWallet, ...result } = built;
+      this._solanaWallet = solanaWallet;
+      return result;
+    }
+    this._solanaWallet = null;
+    return built;
+  }
+
   private updateState(newState: State) {
     this.state = { ...newState };
   }
@@ -1529,9 +1550,48 @@ class Web3Auth implements IWeb3Auth {
     await this.syncSessionTokensToState();
   }
 
-  private async setCitadelTokens(tokens: { sessionId: Hex; accessToken: string; refreshToken: string; idToken: string }): Promise<void> {
-    await this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId);
-    await this.sessionManager.setTokens(tokens);
+  private async rejectSupersededCitadelCallback(tokens: CitadelCredentials & { sessionId?: Hex }): Promise<never> {
+    const matchesCurrent =
+      this.activeSessionBackend === "citadel" &&
+      ((tokens.sessionId && this.currentSessionId && tokens.sessionId === add0x(this.currentSessionId)) ||
+        (tokens.accessToken && tokens.accessToken === this.state.accessToken) ||
+        (tokens.refreshToken && tokens.refreshToken === this.state.refreshToken));
+    if (!matchesCurrent) {
+      try {
+        await this.revokeCitadelSnapshot(tokens);
+      } catch (e) {
+        log.error("Error revoking superseded Citadel session: ", e);
+      }
+    }
+    throw LoginError.userNotLoggedIn();
+  }
+
+  private async setCitadelTokens(
+    generation: number,
+    tokens: { sessionId: Hex; accessToken: string; refreshToken: string; idToken: string }
+  ): Promise<void> {
+    if (!this.isCurrentSessionGeneration(generation)) return this.rejectSupersededCitadelCallback(tokens);
+    const replacingSfa = this.activeSessionBackend === "sfa";
+    if (replacingSfa && !tokens.accessToken && !tokens.refreshToken) {
+      throw LoginError.loginFailed("Hosted session credentials are missing");
+    }
+    await this.runTrackedSessionWork(generation, async () => {
+      await this.storageAdapter.set(SESSION_STORAGE_KEYS.CLIENT_ID, this.options.clientId);
+      await this.sessionManager.setTokens(tokens);
+      if (replacingSfa) {
+        // Restart must restore the hosted session before we retire the SFA session.
+        await this.storageAdapter.remove(SESSION_STORAGE_KEYS.IS_SFA);
+        try {
+          await this.sfaSessionManager!.invalidateSession();
+        } catch (e) {
+          log.error("Error invalidating SFA session during hosted transition: ", e);
+        }
+        await this.storageAdapter.remove(SESSION_STORAGE_KEYS.SFA_SESSION_ID);
+      }
+    });
+    this.assertNotLoggedOut(generation);
+    if (replacingSfa) this.sfaSessionManager = undefined;
+    this.activeSessionBackend = "citadel";
     this.updateState({
       ...this.state,
       accessToken: tokens.accessToken || null,
@@ -1541,8 +1601,7 @@ class Web3Auth implements IWeb3Auth {
   }
 
   private async syncSessionTokensToState(): Promise<void> {
-    const isSFA = await this.checkIsSFAFromStorage();
-    if (isSFA) {
+    if (this.activeSessionBackend === "sfa") {
       this.updateState({
         ...this.state,
         idToken: this.state.userInfo?.oAuthIdToken || this.state.userInfo?.idToken || null,
@@ -1568,7 +1627,10 @@ class Web3Auth implements IWeb3Auth {
 
   /** Read access token from KeyStore/provider and mirror into sync getter state. */
   private async readAndCacheAccessToken(): Promise<string | null> {
-    const token = (await this.sessionManager.getAccessToken()) || null;
+    const { sessionManager, currentSessionId } = this;
+    if (!currentSessionId) throw LoginError.userNotLoggedIn();
+    const token = (await sessionManager.getAccessToken()) || null;
+    this.assertSessionUnchanged(sessionManager, currentSessionId);
     if (this.state.accessToken !== token) {
       this.updateState({ ...this.state, accessToken: token });
     }
@@ -1577,25 +1639,26 @@ class Web3Auth implements IWeb3Auth {
 
   /** Read id token from KeyStore (with SFA/userInfo fallbacks) and mirror into sync getter state. */
   private async readAndCacheIdToken(): Promise<string | null> {
-    const idToken = (await this.sessionManager.getIdToken()) || this.state.userInfo?.idToken || this.state.userInfo?.oAuthIdToken || null;
+    const { sessionManager, currentSessionId } = this;
+    if (!currentSessionId) throw LoginError.userNotLoggedIn();
+    const storedIdToken = await sessionManager.getIdToken();
+    this.assertSessionUnchanged(sessionManager, currentSessionId);
+    const idToken = storedIdToken || this.state.userInfo?.idToken || this.state.userInfo?.oAuthIdToken || null;
     if (this.state.idToken !== idToken) {
       this.updateState({ ...this.state, idToken });
     }
     return idToken;
   }
 
+  private assertSessionUnchanged(manager: AuthSessionManager<AuthSessionData>, sessionId: string): void {
+    // Reconnect can reuse a session ID; MFA can change it without replacing the manager.
+    if (manager !== this.sessionManager || sessionId !== this.currentSessionId) throw LoginError.userNotLoggedIn();
+  }
+
   private requireStorageServerUrl(): string {
     const storageServerUrl = this.options.storageServerUrl;
     if (!storageServerUrl) throw InitializationError.invalidParams("storageServerUrl is required");
     return storageServerUrl;
-  }
-
-  private async storeDappShare(): Promise<void> {
-    const userInfo = this.state.userInfo;
-    const dappShare = userInfo?.dappShare;
-    const shareKey = userInfo?.groupedAuthConnectionId || userInfo?.authConnectionId;
-    if (!dappShare || dappShare.length === 0 || !shareKey) return;
-    await this.storageAdapter.set(shareKey, dappShare);
   }
 
   private async createLoginSession(loginId: Hex, data: AuthRequestPayload, timeout = 600): Promise<Hex> {
@@ -1652,75 +1715,172 @@ class Web3Auth implements IWeb3Auth {
     return isSFAValue === "true";
   }
 
-  private async clearSFAFromStorage(): Promise<void> {
-    const sfaValue = await this.storageAdapter.get(SESSION_STORAGE_KEYS.IS_SFA);
-    if (sfaValue) {
-      await this.storageAdapter.remove(SESSION_STORAGE_KEYS.IS_SFA);
-    }
+  private citadelStorageAlias(key: string): string {
+    return `${this.sessionKeyPrefix}:${key}`;
   }
 
-  private async clearNamespacedSessionAliases(): Promise<void> {
-    await this.sessionManager.clearSessionData();
-    await Promise.all([
-      this.storageAdapter.remove(SESSION_STORAGE_KEYS.CLIENT_ID),
-      this.storageAdapter.remove(SESSION_STORAGE_KEYS.IS_SFA),
-      this.storageAdapter.remove(SESSION_STORAGE_KEYS.SFA_SESSION_ID),
+  private createSessionManager(logoutSnapshot?: IStorageAdapter): AuthSessionManager<AuthSessionData> {
+    const citadelServerUrl = this.options.citadelServerUrl;
+    if (!citadelServerUrl) throw InitializationError.invalidParams("citadelServerUrl is required");
+    const storage = logoutSnapshot ?? this.storageAdapter;
+    return new AuthSessionManager({
+      storageKeyPrefix: this.sessionKeyPrefix,
+      apiClientConfig: { baseURL: citadelServerUrl },
+      storage: { sessionId: storage, accessToken: storage, refreshToken: storage, idToken: storage },
+      accessTokenProvider: logoutSnapshot ? undefined : this.options.accessTokenProvider,
+    });
+  }
+
+  private createSfaSessionManager(): StorageManager<AuthSessionData> {
+    return new StorageManager({
+      sessionServerBaseUrl: this.requireStorageServerUrl(),
+      sessionTime: this.options.sessionTime,
+      sessionNamespace: "sfa",
+    });
+  }
+
+  private async hasSessionResidue(): Promise<boolean> {
+    const values = await Promise.allSettled([
+      ...this.sessionStorageAliases.map((key) => this.storageAdapter.get(key)),
+      ...Object.values(CLEANUP_STORAGE_KEYS).map((key) => this.cleanupStorage.get(key)),
     ]);
+    // An unreadable session alias is not an empty namespace. Try erasing it.
+    return values.some((value) => value.status === "rejected" || value.value !== null);
   }
 
-  /**
-   * Handle key store corrupted error.
-   * @param e - The error.
-   * @returns True if the key store is corrupted, false otherwise.
-   */
-  private async handleKeyStoreCorruptedError(e: unknown): Promise<boolean> {
-    if (e instanceof Error && e.message.includes("error occured while removing value")) {
-      // Never clear the injected storage globally: it may contain another
-      // project's namespace or unrelated host application secrets.
-      await Promise.allSettled([
-        this.sessionManager.clearSessionData(),
-        this.storageAdapter.remove(SESSION_STORAGE_KEYS.CLIENT_ID),
-        this.storageAdapter.remove(SESSION_STORAGE_KEYS.IS_SFA),
-        this.storageAdapter.remove(SESSION_STORAGE_KEYS.SFA_SESSION_ID),
-      ]);
-      return true;
+  private async saveSessionShare(): Promise<void> {
+    const alias = this.outgoingShareFromUser;
+    const dappShare = this.state.userInfo?.dappShare;
+    if (!alias || !dappShare) return;
+    const ownerKey = CLEANUP_STORAGE_KEYS.SHARE_OWNER;
+    const previousAlias = await this.cleanupStorage.get(ownerKey);
+    if (this.isShareAlias(previousAlias) && previousAlias !== alias) await this.storageAdapter.remove(previousAlias);
+    await this.cleanupStorage.set(ownerKey, alias);
+    await this.storageAdapter.set(alias, dappShare);
+  }
+
+  private async clearOwnedSessionShare(owner: PromiseSettledResult<string | null>): Promise<void> {
+    if (owner.status === "rejected") throw owner.reason;
+    if (this.outgoingShareAlias) await this.storageAdapter.remove(this.outgoingShareAlias);
+    if (owner.value !== null) await this.cleanupStorage.remove(CLEANUP_STORAGE_KEYS.SHARE_OWNER);
+    this.outgoingShareAlias = undefined;
+  }
+
+  private async clearNamespacedSessionAliases(owner: PromiseSettledResult<string | null>): Promise<void> {
+    await this.storageAdapter.drainRemovals();
+    const results = await Promise.allSettled([
+      ...this.sessionStorageAliases.map((key) => this.storageAdapter.remove(key)),
+      this.clearOwnedSessionShare(owner),
+    ]);
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
     }
-
-    return false;
   }
 
-  private async authorizeSession(): Promise<AuthSessionData> {
+  private async finishLocalSessionCleanup({
+    duringInit = false,
+    beforeErase,
+  }: { duringInit?: boolean; beforeErase?: () => Promise<void> } = {}): Promise<void> {
+    this.outgoingShareAlias ||= this.outgoingShareFromUser;
+    this.localCleanupRequired = true;
+    const [storageResult] = await Promise.allSettled([this.eraseLocalSessionStorage(beforeErase)]);
     try {
-      const isSFA = await this.checkIsSFAFromStorage();
-      const storedClientId = await this.storageAdapter.get(SESSION_STORAGE_KEYS.CLIENT_ID);
-      if (!isStoredClientIdValid(storedClientId, this.options.clientId)) {
-        await this.clearNamespacedSessionAliases();
-        return {};
-      }
+      this.clearLocalSessionState();
+    } catch (e) {
+      if (storageResult.status === "fulfilled") throw e;
+      log.error("Error clearing local session state: ", e);
+    }
+    if (storageResult.status === "rejected") {
+      this.analytics.track({
+        event: duringInit ? ANALYTICS_EVENTS.SDK_INITIALIZATION_KEYSTORE_CORRUPTED : ANALYTICS_EVENTS.LOGOUT_KEYSTORE_CORRUPTED,
+        properties: getErrorAnalyticsProperties(storageResult.reason),
+      });
+      throw storageResult.reason;
+    }
+  }
 
-      if (isSFA) {
-        // session-service authorize requires Origin; citadel authorize() uses stored tokens instead.
-        const data = (await this.sfaSessionManager!.authorizeSession({
-          headers: {
-            Origin: new URI(this.options.redirectUrl).origin(),
-          },
-        })) as AuthSessionData & ProjectBoundSessionData;
-        if (!isStoredClientIdValid(data.web3AuthClientId ?? null, this.options.clientId)) {
-          await this.clearNamespacedSessionAliases();
-          return {};
-        }
-        return data;
-      }
+  private async eraseLocalSessionStorage(beforeErase?: () => Promise<void>): Promise<void> {
+    const pendingKey = CLEANUP_STORAGE_KEYS.CLEANUP_PENDING;
+    // Capture each result so neither storage error skips credential cleanup.
+    // An unreadable owner blocks share deletion; a failed checkpoint still prevents reporting success.
+    const [owner] = await Promise.allSettled([this.cleanupStorage.get(CLEANUP_STORAGE_KEYS.SHARE_OWNER)]);
+    if (owner.status === "fulfilled" && this.isShareAlias(owner.value)) this.outgoingShareAlias = owner.value;
+    const marker = this.outgoingShareAlias ? `${CHECKPOINT_SHARE_PREFIX}${this.outgoingShareAlias}` : "true";
+    const [checkpoint] = await Promise.allSettled([this.cleanupStorage.set(pendingKey, marker)]);
+    await beforeErase?.();
+    await this.clearNamespacedSessionAliases(owner);
+    if (checkpoint.status === "rejected") throw checkpoint.reason;
+    await this.cleanupStorage.remove(pendingKey);
+    this.localCleanupRequired = false;
+  }
 
-      const data = (await this.sessionManager.authorize()) as (AuthSessionData & ProjectBoundSessionData) | null;
-      if (hasSessionClientIdMismatch(data, this.options.clientId)) {
-        await this.clearNamespacedSessionAliases();
-        return {};
-      }
-      return data ?? {};
+  private getPendingAuthorization(): Promise<SessionAuthorization> {
+    this.pendingAuthorization ??= this.refreshSessionData().finally(() => {
+      this.pendingAuthorization = undefined;
+    });
+    return this.pendingAuthorization;
+  }
+
+  private async refreshSessionData(): Promise<SessionAuthorization> {
+    const result = await this.authorizeSession();
+    if (result.status !== "authorized") {
+      this.failedAuthorization = result;
+      return result;
+    }
+    this.failedAuthorization = undefined;
+    if (this.pendingCleanup) return result;
+    try {
+      await this.applyAuthorizedSessionData(result.data);
+      return result;
+    } catch (e) {
+      log.error("Error reading session tokens: ", e);
+      return { status: "unbound", tokenReadError: e };
+    }
+  }
+
+  private async authorizeSession(): Promise<SessionAuthorization> {
+    const binding = await this.readCleanupEvidence(SESSION_STORAGE_KEYS.CLIENT_ID);
+    if (binding !== this.options.clientId) return { status: "unbound" };
+
+    const backend = this.activeSessionBackend;
+    // The dependency clears its native tokens inside authorize() on refresh/decryption failure.
+    const citadelBeforeAuthorize = backend === "citadel" ? await this.readCitadelCredentials() : undefined;
+    try {
+      if (!backend) return { status: "unavailable" };
+      const data: (AuthSessionData & ProjectBoundSessionData) | null =
+        backend === "sfa"
+          ? await this.sfaSessionManager!.authorizeSession({ headers: { Origin: new URI(this.options.redirectUrl).origin() } })
+          : await this.sessionManager.authorize();
+      const mismatched =
+        backend === "sfa"
+          ? !isStoredClientIdValid(data?.web3AuthClientId ?? null, this.options.clientId)
+          : hasSessionClientIdMismatch(data, this.options.clientId);
+      if (mismatched) return { status: "unbound" };
+      return data && Object.keys(data).length > 0 ? { status: "authorized", data } : { status: "unavailable", citadelBeforeAuthorize };
     } catch (e) {
       log.error("Error during session authorize: ", e);
-      return {};
+      // Citadel may have already tried to erase tokens and rejected on a native
+      // storage error. Drain and retry locally; do not use potentially partial credentials.
+      return { status: backend === "citadel" ? "unbound" : "unavailable" };
+    }
+  }
+
+  private async applyChainSwitch(chainId: string): Promise<void> {
+    const previousChainId = this.currentChainId;
+    this.setCurrentChain(chainId);
+    if (!this._connection || (chainId === previousChainId && chainId === this.walletChainId)) return;
+    try {
+      // The key depends on the namespace of the new chain, so read it after the chain changes.
+      const privateKey = this.getFinalPrivKey();
+      if (!privateKey) throw LoginError.loginFailed("final private key not found");
+      const result = await this.loadWallet(privateKey);
+      if (!result) return;
+      this._connection = result;
+      this.emit("connectionUpdated");
+    } catch (error) {
+      // Report the chain of the signer that stays active. A cancelled overlapping switch may have moved the chain id.
+      if (this.walletChainId && this.currentChainId === chainId) this.updateState({ ...this.state, currentChainId: this.walletChainId });
+      throw error;
     }
   }
 

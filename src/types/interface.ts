@@ -1,3 +1,4 @@
+import type { KeyPairSigner } from "@solana/kit";
 import {
   AUTH_CONNECTION,
   AuthConnectionConfigItem,
@@ -15,7 +16,7 @@ import {
 } from "@web3auth/auth";
 import type {
   AccountAbstractionMultiChainConfig,
-  Connection,
+  ChainNamespaceType as NoModalChainNamespaceType,
   CustomChainConfig,
   IProvider,
   ModalSignInMethodType,
@@ -24,6 +25,8 @@ import type {
   WidgetType,
 } from "@web3auth/no-modal";
 import { WsEmbedParams } from "@web3auth/ws-embed";
+import type { SmartAccountClient } from "permissionless";
+import type { WalletClient } from "viem";
 
 import type { BUTTON_POSITION_TYPE, ChainNamespaceType } from "../base";
 import { SMART_ACCOUNT } from "../base";
@@ -82,7 +85,20 @@ export type {
   WEB3AUTH_NETWORK_TYPE,
   WhiteLabelData,
 } from "@web3auth/auth";
-export type { Connection } from "@web3auth/no-modal";
+
+/** viem `WalletClient` for an EOA, or a permissionless `SmartAccountClient` when ERC-4337 account abstraction is on. */
+export type EvmSigner = WalletClient | SmartAccountClient;
+
+/**
+ * Result of a login or a restored session.
+ * `provider` is EIP-1193 on EIP-155 chains. On other chains it only answers `private_key`.
+ */
+export type WalletResult =
+  | { chainNamespace: "eip155"; provider: IProvider; signer: EvmSigner }
+  | { chainNamespace: "solana"; provider: IProvider; signer: KeyPairSigner }
+  | { chainNamespace: Exclude<NoModalChainNamespaceType, "eip155" | "solana">; provider: IProvider; signer: null };
+
+export type Web3AuthEvent = "connected" | "disconnected" | "connectionUpdated";
 
 export type State = AuthSessionData & {
   currentChainId?: string | null;
@@ -96,7 +112,7 @@ export type AuthTokenInfo = {
 };
 
 export interface IWeb3Auth {
-  connection: Connection | null;
+  connection: WalletResult | null;
   connected: boolean;
   currentChainId: string | null;
   currentChain: CustomChainConfig | undefined;
@@ -106,7 +122,8 @@ export interface IWeb3Auth {
   accessToken: string | null;
   refreshToken: string | null;
   init: () => Promise<void>;
-  connectTo: (params: SdkLoginParams) => Promise<Connection | null>;
+  connectTo: (params: SdkLoginParams) => Promise<WalletResult | null>;
+  switchChain: (params: { chainId: string }) => Promise<void>;
   logout: () => Promise<void>;
   userInfo: () => State["userInfo"];
   getAccessToken: () => Promise<string>;

@@ -150,14 +150,13 @@ function useFrameworkKitSolanaClient(): SolanaClient {
       const rpc = placeholderRpc(isInitialized, web3Auth);
       const chainNamespace = web3Auth?.currentChainNamespace;
       const currentChain = web3Auth?.currentChain;
-      const solanaWallet = connection?.solanaWallet ?? null;
+      const solanaWallet = connection?.chainNamespace === CHAIN_NAMESPACES.SOLANA ? (web3Auth?.solanaWallet ?? null) : null;
 
       const shouldBind =
         isConnected &&
         Boolean(solanaWallet) &&
         chainNamespace === CHAIN_NAMESPACES.SOLANA &&
-        currentChain?.chainNamespace === CHAIN_NAMESPACES.SOLANA &&
-        connection?.connectorName === WALLET_CONNECTORS.AUTH;
+        currentChain?.chainNamespace === CHAIN_NAMESPACES.SOLANA;
 
       if (!shouldBind || !solanaWallet || !currentChain) {
         adopt(makePlaceholder(rpc));
@@ -166,7 +165,7 @@ function useFrameworkKitSolanaClient(): SolanaClient {
 
       let wired: SolanaClient | undefined;
       try {
-        const connectorName = connection.connectorName;
+        const connectorName = WALLET_CONNECTORS.AUTH;
         const solanaWalletId = `wallet-standard:${connectorName}`;
         const defaultChain = getSolanaChainByChainConfig(currentChain) ?? undefined;
         const connector = createWalletStandardConnector(solanaWallet, {
@@ -198,16 +197,7 @@ function useFrameworkKitSolanaClient(): SolanaClient {
     return () => {
       stale = true;
     };
-  }, [
-    isConnected,
-    connection,
-    connection?.solanaWallet,
-    connection?.connectorName,
-    web3Auth,
-    web3Auth?.currentChainId,
-    web3Auth?.currentChainNamespace,
-    isInitialized,
-  ]);
+  }, [isConnected, connection, web3Auth, web3Auth?.currentChainId, web3Auth?.currentChainNamespace, isInitialized]);
 
   return client;
 }

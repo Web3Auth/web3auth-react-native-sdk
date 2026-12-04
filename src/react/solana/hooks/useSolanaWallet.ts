@@ -29,9 +29,9 @@ function readAccounts(wallet: Wallet | null, chainNamespace: string | undefined)
 export const useSolanaWallet = (): IUseSolanaWallet => {
   const { connection, web3Auth } = useWeb3Auth();
 
-  const solanaWallet = useMemo(() => {
-    return connection?.solanaWallet ?? null;
-  }, [connection]);
+  const solanaWallet = useMemo<Wallet | null>(() => {
+    return connection?.chainNamespace === CHAIN_NAMESPACES.SOLANA ? (web3Auth?.solanaWallet ?? null) : null;
+  }, [connection, web3Auth]);
 
   const chainNamespace = web3Auth?.currentChainNamespace;
 

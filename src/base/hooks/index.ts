@@ -1,4 +1,4 @@
-import { type Connection } from "@web3auth/no-modal";
+import type { WalletResult } from "../../types/interface";
 
 export interface IBaseWeb3AuthHookContext {
   isInitialized: boolean;
@@ -8,7 +8,7 @@ export interface IBaseWeb3AuthHookContext {
   isAuthorized: boolean;
   accessToken: string | null;
   isMFAEnabled: boolean;
-  connection: Connection | null;
+  connection: WalletResult | null;
   setIsMFAEnabled(isMFAEnabled: boolean): void;
   /** Update citadel access token + authorization without a full session resync. */
   setAccessTokenState(token: string | null): void;

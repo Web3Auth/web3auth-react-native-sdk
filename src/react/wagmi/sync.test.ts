@@ -1,30 +1,14 @@
-import { EventEmitter } from "events";
-
 import { connect, disconnect, getConnections, getConnectors } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { EvmSigner } from "../../types/interface";
 import { createWeb3AuthWagmiConfig } from "./config";
 import { WEB3AUTH_CONNECTOR_ID } from "./connector";
 import { createWagmiBridgeController, type DisconnectOriginRef } from "./sync";
 
-class FakeProvider extends EventEmitter {
-  accounts: string[];
-
-  chainId: string;
-
-  constructor(accounts: string[] = ["0x1111111111111111111111111111111111111111"], chainId = "0x1") {
-    super();
-    this.accounts = accounts;
-    this.chainId = chainId;
-  }
-
-  async request({ method }: { method: string }) {
-    if (method === "eth_accounts") return this.accounts;
-    if (method === "eth_chainId") return this.chainId;
-    if (method === "eth_requestAccounts") throw new Error("eth_requestAccounts should not be used");
-    throw new Error(`Unhandled method: ${method}`);
-  }
+function fakeSigner(address = "0x1111111111111111111111111111111111111111", chainId = 1): EvmSigner {
+  return { account: { address }, chain: { id: chainId } } as never;
 }
 
 const ethereum: CustomChainConfig = {
@@ -39,15 +23,18 @@ const ethereum: CustomChainConfig = {
   logo: "https://images.web3auth.io/eth.svg",
 };
 
-function createBridgeFixture(provider: FakeProvider | null) {
+const sepolia: CustomChainConfig = { ...ethereum, chainId: "0xaa36a7", rpcTarget: "https://rpc.sepolia.org", displayName: "Sepolia" };
+
+function createBridgeFixture(signer: EvmSigner | null) {
   const originRef: DisconnectOriginRef = { current: null };
-  const providerRef = { current: provider as never };
-  const logout = vi.fn(async () => undefined);
+  const signerRef = { current: signer };
+  const logout = vi.fn<() => Promise<void>>(async () => undefined);
 
   const config = createWeb3AuthWagmiConfig({
-    chains: [ethereum],
+    chains: [ethereum, sepolia],
     preferredChainId: "0x1",
-    getProvider: () => providerRef.current,
+    getSigner: () => signerRef.current,
+    switchChain: async () => undefined,
     getDisconnectOrigin: () => originRef.current,
     setDisconnectOrigin: (origin) => {
       originRef.current = origin;
@@ -56,7 +43,7 @@ function createBridgeFixture(provider: FakeProvider | null) {
   });
 
   const bridge = createWagmiBridgeController(config, originRef);
-  return { config, bridge, originRef, providerRef, logout };
+  return { config, bridge, originRef, signerRef, logout };
 }
 
 describe("createWagmiBridgeController", () => {
@@ -65,21 +52,16 @@ describe("createWagmiBridgeController", () => {
   });
 
   it("registers the web3auth connector through public APIs only", () => {
-    const provider = new FakeProvider();
-    const { config } = createBridgeFixture(provider);
+    const { config } = createBridgeFixture(fakeSigner());
     const connectors = getConnectors(config);
     expect(connectors.some((connector) => connector.id === WEB3AUTH_CONNECTOR_ID)).toBe(true);
   });
 
   it("adopts an existing Web3Auth session via connect", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge } = createBridgeFixture(provider);
+    const signer = fakeSigner();
+    const { config, bridge } = createBridgeFixture(signer);
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
 
     const connections = getConnections(config);
     expect(connections).toHaveLength(1);
@@ -89,19 +71,11 @@ describe("createWagmiBridgeController", () => {
   });
 
   it("disconnects wagmi without logging out when Web3Auth logs out", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge, logout } = createBridgeFixture(provider);
+    const signer = fakeSigner();
+    const { config, bridge, logout } = createBridgeFixture(signer);
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
-    await bridge.sync({
-      shouldBind: false,
-      provider: null,
-      connectorName: null,
-    });
+    await bridge.sync({ shouldBind: true, signer });
+    await bridge.sync({ shouldBind: false, signer: null });
 
     expect(getConnections(config)).toHaveLength(0);
     expect(config.state.status).toBe("disconnected");
@@ -109,33 +83,25 @@ describe("createWagmiBridgeController", () => {
   });
 
   it("logs out Web3Auth once for a wagmi-originated disconnect", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge, logout } = createBridgeFixture(provider);
+    const signer = fakeSigner();
+    const { config, bridge, logout } = createBridgeFixture(signer);
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
 
     const connector = getConnections(config)[0]!.connector;
     await disconnect(config, { connector });
     expect(logout).toHaveBeenCalledTimes(1);
   });
 
-  it("logs out on spontaneous provider disconnect events", async () => {
-    const provider = new FakeProvider();
-    const { bridge, logout } = createBridgeFixture(provider);
-    const spontaneousLogout = vi.fn(async () => undefined);
+  it("logs out on spontaneous connector disconnect events", async () => {
+    const signer = fakeSigner();
+    const { config, bridge, logout, signerRef } = createBridgeFixture(signer);
+    const spontaneousLogout = vi.fn<() => Promise<void>>(async () => undefined);
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
 
-    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
-    provider.emit("accountsChanged", []);
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
+    getConnections(config)[0]!.connector.emitter.emit("disconnect");
     await vi.waitFor(() => {
       expect(spontaneousLogout).toHaveBeenCalledTimes(1);
     });
@@ -143,18 +109,14 @@ describe("createWagmiBridgeController", () => {
     stop();
   });
 
-  it("restores wagmi when spontaneous logout after accountsChanged:[] fails", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge } = createBridgeFixture(provider);
-    const spontaneousLogout = vi.fn(async () => {
+  it("restores wagmi when spontaneous logout fails", async () => {
+    const signer = fakeSigner();
+    const { config, bridge, signerRef } = createBridgeFixture(signer);
+    const spontaneousLogout = vi.fn<() => Promise<void>>(async () => {
       throw new Error("logout failed");
     });
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
 
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
@@ -163,8 +125,8 @@ describe("createWagmiBridgeController", () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
-      provider.emit("accountsChanged", []);
+      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
+      getConnections(config)[0]!.connector.emitter.emit("disconnect");
 
       await vi.waitFor(() => {
         expect(spontaneousLogout).toHaveBeenCalledTimes(1);
@@ -183,37 +145,70 @@ describe("createWagmiBridgeController", () => {
     }
   });
 
-  it("replaces the binding when the provider identity changes", async () => {
-    const first = new FakeProvider(["0x1111111111111111111111111111111111111111"]);
-    const second = new FakeProvider(["0x2222222222222222222222222222222222222222"]);
-    const { config, bridge, providerRef } = createBridgeFixture(first);
-
-    await bridge.sync({
-      shouldBind: true,
-      provider: first as never,
-      connectorName: "auth",
+  it("does not restore a stale binding when spontaneous logout clears the session and then fails", async () => {
+    const signer = fakeSigner();
+    const { config, bridge, originRef, signerRef, logout } = createBridgeFixture(signer);
+    const spontaneousLogout = vi.fn<() => Promise<void>>(async () => {
+      signerRef.current = null;
+      throw new Error("local cleanup failed");
     });
 
-    providerRef.current = second as never;
-    await bridge.sync({
-      shouldBind: true,
-      provider: second as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
+    const connector = getConnections(config)[0]!.connector;
+    const reconnect = vi.spyOn(connector, "connect");
+
+    // The SDK has disconnected, but React has not yet sent an unbind to the bridge.
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
+    try {
+      connector.emitter.emit("disconnect");
+      await vi.waitFor(() => {
+        expect(spontaneousLogout).toHaveBeenCalledTimes(1);
+        expect(originRef.current).toBeNull();
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(getConnections(config)).toHaveLength(0);
+      expect(config.state.status).toBe("disconnected");
+      expect(logout).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("updates the chain in place when a chain switch rebuilds the signer", async () => {
+    const first = fakeSigner();
+    const { config, bridge, signerRef, logout } = createBridgeFixture(first);
+    await bridge.sync({ shouldBind: true, signer: first });
+    const uid = getConnections(config)[0]!.connector.uid;
+
+    const second = fakeSigner(undefined, 11_155_111);
+    signerRef.current = second;
+    await bridge.sync({ shouldBind: true, signer: second });
 
     const connections = getConnections(config);
-    expect(connections[0]?.accounts[0]).toBe("0x2222222222222222222222222222222222222222");
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.connector.uid).toBe(uid);
+    expect(connections[0]?.chainId).toBe(11_155_111);
+    expect(config.state.status).toBe("connected");
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it("updates the account when the signer address changes", async () => {
+    const first = fakeSigner();
+    const { config, bridge, signerRef } = createBridgeFixture(first);
+    await bridge.sync({ shouldBind: true, signer: first });
+
+    const second = fakeSigner("0x2222222222222222222222222222222222222222");
+    signerRef.current = second;
+    await bridge.sync({ shouldBind: true, signer: second });
+
+    expect(getConnections(config)[0]?.accounts[0]).toBe("0x2222222222222222222222222222222222222222");
   });
 
   it("ignores stale sync work after dispose", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge } = createBridgeFixture(provider);
+    const signer = fakeSigner();
+    const { config, bridge } = createBridgeFixture(signer);
 
-    const pending = bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    const pending = bridge.sync({ shouldBind: true, signer });
     const disposed = bridge.dispose();
     await pending;
     await disposed;
@@ -222,95 +217,52 @@ describe("createWagmiBridgeController", () => {
   });
 
   it("disconnects when dispose races with an in-flight connect", async () => {
-    let resolveAccounts!: () => void;
-    const accountsGate = new Promise<void>((resolve) => {
-      resolveAccounts = resolve;
+    const signer = fakeSigner();
+    const { config, bridge } = createBridgeFixture(signer);
+    const connector = getConnectors(config).find((item) => item.id === WEB3AUTH_CONNECTOR_ID)!;
+    let releaseConnect!: () => void;
+    const connectGate = new Promise<void>((resolve) => {
+      releaseConnect = resolve;
     });
-    class GatedProvider extends FakeProvider {
-      async request({ method }: { method: string }) {
-        if (method === "eth_accounts") await accountsGate;
-        return super.request({ method });
-      }
-    }
-
-    const provider = new GatedProvider();
-    const { config, bridge } = createBridgeFixture(provider);
-
-    const pendingSync = bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
+    const originalConnect = connector.connect.bind(connector);
+    vi.spyOn(connector, "connect").mockImplementation(async (params) => {
+      await connectGate;
+      return originalConnect(params as never) as never;
     });
+
+    const pendingSync = bridge.sync({ shouldBind: true, signer });
 
     await vi.waitFor(() => {
       expect(config.state.status).toBe("connecting");
     });
 
     const pendingDispose = bridge.dispose();
-    resolveAccounts();
+    releaseConnect();
     await Promise.all([pendingSync, pendingDispose]);
 
     expect(getConnections(config)).toHaveLength(0);
     expect(config.state.status).toBe("disconnected");
-    expect(provider.listenerCount("accountsChanged")).toBe(0);
-    expect(provider.listenerCount("chainChanged")).toBe(0);
-    expect(provider.listenerCount("disconnect")).toBe(0);
   });
 
-  it("removes EIP-1193 listeners and disconnects wagmi on dispose without logging out", async () => {
-    const provider = new FakeProvider();
-    const { config, bridge, logout } = createBridgeFixture(provider);
+  it("disconnects wagmi on dispose without logging out", async () => {
+    const signer = fakeSigner();
+    const { config, bridge, logout } = createBridgeFixture(signer);
 
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
-
-    expect(provider.listenerCount("accountsChanged")).toBe(1);
-    expect(provider.listenerCount("chainChanged")).toBe(1);
-    expect(provider.listenerCount("disconnect")).toBe(1);
-
+    await bridge.sync({ shouldBind: true, signer });
     await bridge.dispose();
 
-    expect(provider.listenerCount("accountsChanged")).toBe(0);
-    expect(provider.listenerCount("chainChanged")).toBe(0);
-    expect(provider.listenerCount("disconnect")).toBe(0);
     expect(getConnections(config)).toHaveLength(0);
     expect(config.state.status).toBe("disconnected");
     expect(logout).not.toHaveBeenCalled();
   });
 
-  it("does not accumulate EIP-1193 listeners across dispose and rebind", async () => {
-    const provider = new FakeProvider();
-    const first = createBridgeFixture(provider);
-
-    await first.bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
-    await first.bridge.dispose();
-
-    const second = createBridgeFixture(provider);
-    await second.bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
-
-    expect(provider.listenerCount("accountsChanged")).toBe(1);
-    expect(provider.listenerCount("chainChanged")).toBe(1);
-    expect(provider.listenerCount("disconnect")).toBe(1);
-  });
-
   it("rejects wagmi disconnect when Web3Auth logout fails", async () => {
-    const provider = new FakeProvider();
+    const signer = fakeSigner();
     const originRef: DisconnectOriginRef = { current: null };
-    const providerRef = { current: provider as never };
     const config = createWeb3AuthWagmiConfig({
       chains: [ethereum],
-      getProvider: () => providerRef.current,
+      getSigner: () => signer,
+      switchChain: async () => undefined,
       getDisconnectOrigin: () => originRef.current,
       setDisconnectOrigin: (origin) => {
         originRef.current = origin;
@@ -320,18 +272,13 @@ describe("createWagmiBridgeController", () => {
       },
     });
     const bridge = createWagmiBridgeController(config, originRef);
-    await bridge.sync({
-      shouldBind: true,
-      provider: provider as never,
-      connectorName: "auth",
-    });
+    await bridge.sync({ shouldBind: true, signer });
 
     await expect(disconnect(config, { connector: getConnections(config)[0]!.connector })).rejects.toThrow(/logout failed/);
   });
 
   it("does not use private wagmi internals when connecting", async () => {
-    const provider = new FakeProvider();
-    const { config } = createBridgeFixture(provider);
+    const { config } = createBridgeFixture(fakeSigner());
     const connector = getConnectors(config).find((item) => item.id === WEB3AUTH_CONNECTOR_ID)!;
     await connect(config, { connector });
     expect(getConnections(config)[0]?.connector.id).toBe(WEB3AUTH_CONNECTOR_ID);

@@ -13,6 +13,24 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
+    ignore:
+      # Not compatible with the React Native 0.88 tooling yet.
+      - dependency-name: "@babel/core"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "jest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/jest"
+        update-types: ["version-update:semver-major"]
+      # The React Native CLI packages must stay on one version.
+      - dependency-name: "@react-native-community/cli*"
+        update-types: ["version-update:semver-major"]
+      # @solana/client and @solana/react-hooks still depend on @solana/kit 5.
+      - dependency-name: "@solana/kit"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@solana/keys"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

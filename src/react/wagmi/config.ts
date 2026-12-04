@@ -1,21 +1,15 @@
 import { type Config, createConfig, type CreateConfigParameters } from "@wagmi/core";
 import type { CustomChainConfig } from "@web3auth/no-modal";
-import type { EIP1193Provider } from "viem";
 
 import { buildEvmWagmiChains } from "./chains";
-import { createWeb3AuthConnector } from "./connector";
-import { type DisconnectOrigin } from "./constants";
+import { createWeb3AuthConnector, type Web3AuthConnectorParams } from "./connector";
 import type { WagmiProviderProps } from "./interface";
 import { createBridgeSafeStorage } from "./storage";
 
-export type CreateWeb3AuthWagmiConfigParams = {
+export type CreateWeb3AuthWagmiConfigParams = Required<Web3AuthConnectorParams> & {
   chains: CustomChainConfig[];
   preferredChainId?: string | null;
   configOverrides?: WagmiProviderProps["config"];
-  getProvider: () => EIP1193Provider | null | undefined;
-  getDisconnectOrigin: () => DisconnectOrigin;
-  setDisconnectOrigin: (origin: DisconnectOrigin) => void;
-  onWagmiDisconnect: () => Promise<void>;
 };
 
 export function createWeb3AuthWagmiConfig(params: CreateWeb3AuthWagmiConfigParams): Config {
@@ -23,7 +17,8 @@ export function createWeb3AuthWagmiConfig(params: CreateWeb3AuthWagmiConfigParam
     chains: sourceChains,
     preferredChainId,
     configOverrides,
-    getProvider,
+    getSigner,
+    switchChain,
     getDisconnectOrigin,
     setDisconnectOrigin,
     onWagmiDisconnect,
@@ -38,7 +33,8 @@ export function createWeb3AuthWagmiConfig(params: CreateWeb3AuthWagmiConfigParam
     transports,
     connectors: [
       createWeb3AuthConnector({
-        getProvider,
+        getSigner,
+        switchChain,
         getDisconnectOrigin,
         setDisconnectOrigin,
         onWagmiDisconnect,
