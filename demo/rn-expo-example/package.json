@@ -61,6 +61,9 @@
     },
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^11.0.8"
+    },
+    "@metamask/utils": {
+      "uuid": "^11.1.1"
     }
   }
 }
