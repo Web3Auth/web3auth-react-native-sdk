@@ -22,7 +22,7 @@
     "expo-web-browser": "~58.1.0",
     "ox": "^1.9.1",
     "react": "19.3.1",
-    "react-dom": "19.3.0",
+    "react-dom": "19.3.1",
     "react-native": "0.88.1",
     "react-native-gesture-handler": "~3.3.0",
     "react-native-mmkv-storage": "^13.1.0",
