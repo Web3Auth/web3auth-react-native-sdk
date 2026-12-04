@@ -1,4 +1,4 @@
-import { connect, createConfig, getWalletClient, http, sendCalls, sendTransaction, signMessage } from "@wagmi/core";
+import { connect, createConfig, disconnect, getConnections, getWalletClient, http, sendCalls, sendTransaction, signMessage } from "@wagmi/core";
 import { mainnet, sepolia } from "@wagmi/core/chains";
 import { createWalletClient, recoverMessageAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -216,6 +216,35 @@ describe("createWeb3AuthConnector", () => {
     await connector.connect();
 
     await expect(connector.disconnect()).rejects.toThrow(/logout failed/);
+    expect(origin).toBeNull();
+  });
+
+  it("clears the Wagmi connection when explicit logout disconnects locally before rejecting", async () => {
+    let current: FakeSigner | null = fakeSigner();
+    let origin: DisconnectOrigin = null;
+    const cleanupError = new Error("local cleanup failed");
+    const onWagmiDisconnect = vi.fn<() => Promise<void>>(async () => {
+      current = null;
+      throw cleanupError;
+    });
+    const config = createTestConfig(() => current, {
+      onWagmiDisconnect,
+      getDisconnectOrigin: () => origin,
+      setDisconnectOrigin: (next) => {
+        origin = next;
+      },
+    });
+    const connector = config.connectors[0]!;
+    await connect(config, { connector });
+    const disconnectOrigin = vi.fn<() => DisconnectOrigin>(() => origin);
+    connector.emitter.on("disconnect", disconnectOrigin);
+
+    await expect(disconnect(config, { connector })).rejects.toBe(cleanupError);
+
+    expect(config.state.status).toBe("disconnected");
+    expect(getConnections(config)).toHaveLength(0);
+    expect(disconnectOrigin).toHaveReturnedWith(DISCONNECT_ORIGIN.WAGMI);
+    expect(onWagmiDisconnect).toHaveBeenCalledTimes(1);
     expect(origin).toBeNull();
   });
 

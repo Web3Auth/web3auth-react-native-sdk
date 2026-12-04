@@ -95,12 +95,12 @@ describe("createWagmiBridgeController", () => {
 
   it("logs out on spontaneous connector disconnect events", async () => {
     const signer = fakeSigner();
-    const { config, bridge, logout } = createBridgeFixture(signer);
+    const { config, bridge, logout, signerRef } = createBridgeFixture(signer);
     const spontaneousLogout = vi.fn<() => Promise<void>>(async () => undefined);
 
     await bridge.sync({ shouldBind: true, signer });
 
-    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
     getConnections(config)[0]!.connector.emitter.emit("disconnect");
     await vi.waitFor(() => {
       expect(spontaneousLogout).toHaveBeenCalledTimes(1);
@@ -111,7 +111,7 @@ describe("createWagmiBridgeController", () => {
 
   it("restores wagmi when spontaneous logout fails", async () => {
     const signer = fakeSigner();
-    const { config, bridge } = createBridgeFixture(signer);
+    const { config, bridge, signerRef } = createBridgeFixture(signer);
     const spontaneousLogout = vi.fn<() => Promise<void>>(async () => {
       throw new Error("logout failed");
     });
@@ -125,7 +125,7 @@ describe("createWagmiBridgeController", () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout);
+      const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
       getConnections(config)[0]!.connector.emitter.emit("disconnect");
 
       await vi.waitFor(() => {
@@ -142,6 +142,35 @@ describe("createWagmiBridgeController", () => {
       stop();
     } finally {
       process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("does not restore a stale binding when spontaneous logout clears the session and then fails", async () => {
+    const signer = fakeSigner();
+    const { config, bridge, originRef, signerRef, logout } = createBridgeFixture(signer);
+    const spontaneousLogout = vi.fn<() => Promise<void>>(async () => {
+      signerRef.current = null;
+      throw new Error("local cleanup failed");
+    });
+
+    await bridge.sync({ shouldBind: true, signer });
+    const connector = getConnections(config)[0]!.connector;
+    const reconnect = vi.spyOn(connector, "connect");
+
+    // The SDK has disconnected, but React has not yet sent an unbind to the bridge.
+    const stop = bridge.watchSpontaneousDisconnect(spontaneousLogout, () => signerRef.current);
+    try {
+      connector.emitter.emit("disconnect");
+      await vi.waitFor(() => {
+        expect(spontaneousLogout).toHaveBeenCalledTimes(1);
+        expect(originRef.current).toBeNull();
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(getConnections(config)).toHaveLength(0);
+      expect(config.state.status).toBe("disconnected");
+      expect(logout).not.toHaveBeenCalled();
+    } finally {
+      stop();
     }
   });
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type Config, getConnections, switchChain } from "@wagmi/core";
+import { type Config, disconnect, getConnections, switchChain } from "@wagmi/core";
 import { CHAIN_NAMESPACES, type CustomChainConfig } from "@web3auth/no-modal";
 import { createElement, useEffect, useState } from "react";
 import TestRenderer, { act } from "react-test-renderer";
@@ -105,6 +105,48 @@ describe("WagmiProvider", () => {
       expect(latest.connectorCount).toBe(1);
     });
     expect(web3Auth.setAnalyticsProperties).toHaveBeenCalledWith({ wagmi_enabled: true });
+  });
+
+  it.each(["explicit", "spontaneous"])("uses the SDK state after %s logout rejects before React observes the disconnect", async (mode) => {
+    const web3Auth = createFakeWeb3Auth(true, true);
+    const renderedConnection = web3Auth.connection;
+    const cleanupError = new Error("local cleanup failed");
+    web3Auth.logout.mockImplementation(async () => {
+      web3Auth.connected = false;
+      web3Auth.connection = null;
+      throw cleanupError;
+    });
+    useWeb3AuthMock.mockReturnValue({ web3Auth, isInitialized: true, isConnected: true, connection: renderedConnection });
+
+    let config!: Config;
+    function Probe(): null {
+      config = useConfig();
+      return null;
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        createElement(QueryClientProvider, { client: new QueryClient() }, createElement(WagmiProvider, null, createElement(Probe)))
+      );
+    });
+    try {
+      const connector = getConnections(config)[0]!.connector;
+      const reconnect = vi.spyOn(connector, "connect");
+      await act(async () => {
+        if (mode === "explicit") {
+          await expect(disconnect(config, { connector })).rejects.toBe(cleanupError);
+        } else {
+          connector.onAccountsChanged([]);
+        }
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(config.state.status).toBe("disconnected");
+      expect(getConnections(config)).toHaveLength(0);
+      expect(web3Auth.logout).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
   });
 
   it("switches chain through Web3Auth with the configured hex chain id", async () => {
