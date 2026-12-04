@@ -10,6 +10,9 @@ updates:
     cooldown:
       default-days: 3
     open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
     ignore:
       # Not compatible with the React Native 0.88 tooling yet.
       - dependency-name: "@babel/core"
@@ -35,3 +38,5 @@ updates:
     cooldown:
       default-days: 3
     open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps-dev)"
