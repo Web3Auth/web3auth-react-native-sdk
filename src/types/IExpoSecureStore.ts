@@ -80,6 +80,12 @@ export type SecureStoreOptions = {
 
 export declare type SecureStore = {
   /**
+   * Keychain accessibility constant exposed by the `expo-secure-store` module.
+   * The SDK stores every entry with this option so entries are not migrated to a new device from a backup.
+   */
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY?: KeychainAccessibilityConstant;
+
+  /**
    * Fetch the stored value associated with the provided key.
    *
    * @param key The key that was used to store the associated value.

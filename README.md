@@ -382,6 +382,15 @@ await web3auth.connectTo({
 });
 ```
 
+### Storage
+
+The second argument to `new Web3Auth(...)` stores session data on the device. Use one of these:
+
+- `expo-secure-store` (recommended). The SDK saves each entry as `WHEN_UNLOCKED_THIS_DEVICE_ONLY`, so a session does not move to a new device through an iOS backup restore. Entries saved by older SDK versions are rewritten with this setting on first read. Users who restore a backup on a new device must log in again.
+- `react-native-keychain`. Pass a wrapper that exposes `getItem`, `setItem`, and `removeItem`. Set `accessible: ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY` on every call. The default is `AFTER_FIRST_UNLOCK`, which can move to a new device.
+
+Do not use `react-native-encrypted-storage` for session data on iOS. It does not set a device-only option, so session data can move to a new device through an iOS backup restore. The SDK cannot change this setting for that library.
+
 ### Wallet result
 
 `connectTo()`, `web3auth.connection`, and `useWeb3Auth().connection` return a `WalletResult`, the same shape as the Web3Auth Node SDK:
