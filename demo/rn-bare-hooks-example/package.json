@@ -53,5 +53,22 @@
   },
   "engines": {
     "node": ">= 22.11.0"
+  },
+  "overrides": {
+    "ethers": {
+      "ws": "^8.23.0"
+    },
+    "viem": {
+      "ws": "^8.23.0"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.0"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.8"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

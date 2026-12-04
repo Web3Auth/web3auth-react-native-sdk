@@ -180,7 +180,22 @@
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
-    "vitest": "5.1.1"
+    "vitest": "5.1.1",
+    "ethers": {
+      "ws": "^8.23.0"
+    },
+    "viem": {
+      "ws": "^8.23.0"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.0"
+    },
+    "@yarnpkg/core": {
+      "tar": "^8.0.2"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    }
   },
   "allowScripts": {
     "fsevents@2.3.3": false,
