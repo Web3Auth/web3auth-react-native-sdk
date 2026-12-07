@@ -90,6 +90,21 @@
     global.__dirname = "";
   }
 
+  // React Native has no window event API. Browser code in dependencies (for example @toruslabs/customauth)
+  // calls window.addEventListener, and `window` is `global` in React Native. A no-op is enough because
+  // postMessage events never fire here.
+  if (typeof global.addEventListener !== "function") {
+    global.addEventListener = function () {};
+  }
+  if (typeof global.removeEventListener !== "function") {
+    global.removeEventListener = function () {};
+  }
+  if (typeof global.dispatchEvent !== "function") {
+    global.dispatchEvent = function () {
+      return true;
+    };
+  }
+
   // Minimal Event polyfill for packages like @wallet-standard/app that extend
   // the browser Event class at module-load time (e.g. class AppReadyEvent extends Event).
   // The actual event dispatching in those packages is already guarded by typeof window checks,

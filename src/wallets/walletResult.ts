@@ -14,7 +14,6 @@ import {
   TrustSmartAccount,
 } from "@toruslabs/ethereum-controllers";
 import { add0x } from "@toruslabs/metadata-helpers";
-import { getED25519Key } from "@web3auth/auth";
 import {
   type AccountAbstractionMultiChainConfig,
   CHAIN_NAMESPACES,
@@ -28,6 +27,7 @@ import { createPaymasterClient } from "viem/account-abstraction";
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { EvmSigner, WalletResult } from "../types/interface";
+import { getSolanaKeyBytes } from "./ed25519";
 import { createNativeSolanaWallet, type NativeSolanaWallet } from "./nativeSolanaWallet";
 
 export type BuildWalletOptions = {
@@ -90,7 +90,7 @@ async function createKeyProvider(options: BuildWalletOptions): Promise<IProvider
 
 async function buildSolanaWallet(options: BuildWalletOptions): Promise<BuiltWallet> {
   const { privateKey, chain, chains } = options;
-  const keyPair = await createKeyPairFromBytes(new Uint8Array(getED25519Key(privateKey).sk));
+  const keyPair = await createKeyPairFromBytes(new Uint8Array(getSolanaKeyBytes(privateKey).sk));
   const signer = await createSignerFromKeyPair(keyPair);
   const solanaWallet = await createNativeSolanaWallet({
     privateKey,

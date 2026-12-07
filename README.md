@@ -50,15 +50,18 @@ Bare apps use the Expo browser and secure storage modules. Install Expo modules 
 ```sh
 npx install-expo-modules@latest
 npx expo install expo-web-browser expo-secure-store
+npm install @react-native-async-storage/async-storage
 npm install --save-optional react-native-quick-crypto
 ```
 
 ### Expo managed workflow dependencies
 
 ```sh
-npx expo install expo-web-browser expo-secure-store expo-linking expo-constants
+npx expo install expo-web-browser expo-secure-store expo-linking expo-constants @react-native-async-storage/async-storage
 npm install --save-optional react-native-quick-crypto
 ```
+
+`@react-native-async-storage/async-storage` is a required peer. `@metamask/connect-multichain` (a dependency of `@web3auth/no-modal`) imports it, so Metro must resolve it. The SDK keeps sessions in the secure storage module, not in AsyncStorage.
 
 `react-native-quick-crypto` is optional but recommended. Without it, Metro falls back to `crypto-browserify`.
 
