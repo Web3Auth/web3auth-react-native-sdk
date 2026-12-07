@@ -1,3 +1,5 @@
+import { Platform } from "react-native";
+
 import { log } from "../base/loglevel";
 import { EncryptedStorage } from "../types/IEncryptedStorage";
 import { KeychainAccessibilityConstant, SecureStore } from "../types/IExpoSecureStore";
@@ -10,7 +12,8 @@ export default class KeyStore {
 
   constructor(storage: SecureStore | EncryptedStorage) {
     this.storage = storage;
-    if (this.isSecureStore(storage) && this.keychainAccessible === undefined) {
+    // The constant is an iOS Keychain option. expo-secure-store does not define it on Android.
+    if (Platform.OS === "ios" && this.isSecureStore(storage) && this.keychainAccessible === undefined) {
       throw new Error("The SecureStore module must expose WHEN_UNLOCKED_THIS_DEVICE_ONLY. Pass the expo-secure-store module as storage.");
     }
   }
@@ -55,7 +58,8 @@ export default class KeyStore {
   // Entries saved by older SDK versions keep the migratable default until they are rewritten.
   // Rewrite each one once per process. Skip it if a newer write or delete already touched the key.
   private async migrateToDeviceOnly(storage: SecureStore, key: string, value: string) {
-    if (this.deviceOnlyKeys.has(key)) return;
+    // Nothing to migrate on Android: there is no device-only option there.
+    if (this.keychainAccessible === undefined || this.deviceOnlyKeys.has(key)) return;
     this.deviceOnlyKeys.add(key);
     try {
       await storage.setItemAsync(key, value, this.secureStoreOptions);

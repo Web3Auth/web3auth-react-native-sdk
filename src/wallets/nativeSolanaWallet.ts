@@ -28,9 +28,10 @@ import {
   type StandardEventsFeature,
   type StandardEventsListeners,
 } from "@wallet-standard/features";
-import { getED25519Key } from "@web3auth/auth";
 import type { CustomChainConfig } from "@web3auth/no-modal";
 import { getSolanaChainByChainConfig, WEB3AUTH_ICON } from "@web3auth/no-modal";
+
+import { getSolanaKeyBytes } from "./ed25519";
 
 // In @solana/kit v6, encoders convert string -> bytes and decoders convert bytes -> string.
 const base58Encoder = getBase58Encoder();
@@ -62,7 +63,7 @@ function solanaWalletChainsFromConfigs(solanaChainConfigs: CustomChainConfig[]):
 }
 
 export type NativeSolanaWalletOptions = {
-  /** Hex-encoded ed25519 private key seed (or secp256k1-derived seed accepted by {@link getED25519Key}). */
+  /** Hex-encoded ed25519 private key seed (or secp256k1-derived seed accepted by {@link getSolanaKeyBytes}). */
   privateKey: string;
   solanaChainConfigs: CustomChainConfig[];
   /**
@@ -107,7 +108,7 @@ export class NativeSolanaWallet implements Wallet {
     this.getRpcUrl = getRpcUrl;
     this.chains = solanaWalletChainsFromConfigs(solanaChainConfigs);
 
-    const { sk, pk } = getED25519Key(privateKey);
+    const { sk, pk } = getSolanaKeyBytes(privateKey);
     this.publicKeyBytes = new Uint8Array(pk);
     this.keyPairPromise = createKeyPairFromBytes(new Uint8Array(sk));
     this.addressPromise = this.keyPairPromise.then((keyPair) => getAddressFromPublicKey(keyPair.publicKey));

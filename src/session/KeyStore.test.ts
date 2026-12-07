@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import KeyStore from "./KeyStore";
+
+const platform = vi.hoisted(() => ({ OS: "ios" }));
+vi.mock("react-native", () => ({ Platform: platform }));
 
 const DEVICE_ONLY = 6;
 const options = { keychainAccessible: DEVICE_ONLY };
@@ -20,6 +23,10 @@ const createSecureStore = (initial: Record<string, string> = {}) => {
 };
 
 describe("KeyStore with SecureStore", () => {
+  beforeEach(() => {
+    platform.OS = "ios";
+  });
+
   it("passes the device-only option to every operation", async () => {
     const storage = createSecureStore();
     const keyStore = new KeyStore(storage);
@@ -33,7 +40,21 @@ describe("KeyStore with SecureStore", () => {
     expect(storage.deleteItemAsync).toHaveBeenCalledWith("a", options);
   });
 
-  it("throws when the module has no device-only constant", () => {
+  it("works on Android where the module has no device-only constant", async () => {
+    platform.OS = "android";
+    const storage = { ...createSecureStore({ legacy: "token" }), WHEN_UNLOCKED_THIS_DEVICE_ONLY: undefined };
+    const keyStore = new KeyStore(storage);
+
+    await keyStore.set("a", "1");
+    expect(await keyStore.get("a")).toBe("1");
+    expect(await keyStore.get("legacy")).toBe("token");
+    await keyStore.remove("a");
+
+    expect(storage.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(storage.setItemAsync).toHaveBeenCalledWith("a", "1", { keychainAccessible: undefined });
+  });
+
+  it("throws on iOS when the module has no device-only constant", () => {
     const storage = { ...createSecureStore(), WHEN_UNLOCKED_THIS_DEVICE_ONLY: undefined };
     expect(() => new KeyStore(storage)).toThrow("WHEN_UNLOCKED_THIS_DEVICE_ONLY");
   });
