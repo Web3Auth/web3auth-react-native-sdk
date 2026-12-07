@@ -28,7 +28,7 @@
     "wagmi": "^3.7.12"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.2",
+    "@babel/core": "^7.29.16",
     "@types/react": "~19.3.0",
     "babel-preset-expo": "~58.0.0",
     "buffer": "^6.0.3",
