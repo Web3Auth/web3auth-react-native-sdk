@@ -1343,6 +1343,7 @@ describe("scoped local session cleanup", () => {
     await sdk.init();
     await sdk.connectTo(hosted());
     browser.openAuthSessionAsync.mockClear();
+    vi.spyOn(sdk, "refreshSession").mockResolvedValueOnce(undefined);
     const started = deferred();
     const release = deferred();
     vi.spyOn(AuthSessionManager.prototype, "getAccessToken").mockImplementationOnce(async () => {
@@ -1360,6 +1361,92 @@ describe("scoped local session cleanup", () => {
     await rejected;
     expect(sdk.accessToken).toBeNull();
     expect(browser.openAuthSessionAsync).not.toHaveBeenCalled();
+  });
+
+  it("discards a delayed wallet id-token read after disconnect", async () => {
+    const { newSdk, browser } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(hosted());
+    browser.openAuthSessionAsync.mockClear();
+    vi.spyOn(sdk, "refreshSession").mockResolvedValueOnce(undefined);
+    const started = deferred();
+    const release = deferred();
+    vi.spyOn(AuthSessionManager.prototype, "getIdToken").mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return "stale-id";
+    });
+
+    const launch = sdk.launchWalletServices();
+    const rejected = expect(launch).rejects.toThrow(/not logged in/i);
+    await started.promise;
+    await sdk.logout();
+    release.resolve();
+
+    await rejected;
+    expect(sdk.idToken).toBeNull();
+    expect(browser.openAuthSessionAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(["launchWalletServices", "request"] as const)("%s refreshes Citadel session and passes rotated accessToken and idToken", async (method) => {
+    const { newSdk, browser } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(hosted());
+    browser.openAuthSessionAsync.mockClear();
+    const authorize = vi.spyOn(AuthSessionManager.prototype, "authorize");
+    authorize.mockClear();
+    authorize.mockImplementationOnce(async function (this: AuthSessionManager<unknown>) {
+      await this.setTokens({ sessionId, accessToken: "rotated-access", refreshToken: "rotated-refresh", idToken: "rotated-id" });
+      return {
+        privKey: "1".repeat(64),
+        userInfo: { email: "test@example.com", name: "Test", authConnection: AUTH_CONNECTION.CUSTOM, userId: "user-1" },
+        web3AuthClientId: clientId,
+      };
+    });
+    if (method === "request") {
+      browser.openAuthSessionAsync.mockResolvedValueOnce({
+        type: "success",
+        url: `${redirectUrl}#b64Params=${Buffer.from(JSON.stringify({ success: "true", result: "0xsig" })).toString("base64url")}`,
+      });
+      await expect(sdk.request("personal_sign", ["Hello World", "0x0000000000000000000000000000000000000001"])).resolves.toBe("0xsig");
+    } else {
+      await sdk.launchWalletServices();
+    }
+
+    expect(authorize).toHaveBeenCalledTimes(1);
+    const [url] = browser.openAuthSessionAsync.mock.lastCall!;
+    const encoded = new URLSearchParams(new URL(url).hash.slice(1)).get("b64Params")!;
+    const params = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    expect(params.accessToken).toBe("rotated-access");
+    expect(params.idToken).toBe("rotated-id");
+  });
+
+  it.each(["launchWalletServices", "request"] as const)("%s omits Citadel tokens and skips refreshSession for SFA", async (method) => {
+    const { newSdk, browser } = fixture();
+    const sdk = newSdk();
+    await sdk.init();
+    await sdk.connectTo(sfa);
+    browser.openAuthSessionAsync.mockClear();
+    const refreshSpy = vi.spyOn(sdk, "refreshSession");
+    if (method === "request") {
+      browser.openAuthSessionAsync.mockResolvedValueOnce({
+        type: "success",
+        url: `${redirectUrl}#b64Params=${Buffer.from(JSON.stringify({ success: "true", result: "0xsig" })).toString("base64url")}`,
+      });
+      await expect(sdk.request("personal_sign", ["Hello World", "0x0000000000000000000000000000000000000001"])).resolves.toBe("0xsig");
+    } else {
+      await sdk.launchWalletServices();
+    }
+
+    expect(refreshSpy).not.toHaveBeenCalled();
+    const [url] = browser.openAuthSessionAsync.mock.lastCall!;
+    const encoded = new URLSearchParams(new URL(url).hash.slice(1)).get("b64Params")!;
+    const params = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    expect(params.accessToken).toBeUndefined();
+    expect(params.idToken).toBeUndefined();
+    expect(params.sessionNamespace).toBe("sfa");
   });
 
   it.each(["reconnect", "enable MFA"])("discards a delayed ID-token read after %s replaces the session", async (transition) => {
