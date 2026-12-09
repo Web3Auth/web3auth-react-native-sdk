@@ -141,6 +141,7 @@ export type WalletLoginParams = {
   loginId: string;
   sessionId: string;
   accessToken?: string; // citadel session auth; absent for SFA (session-service)
+  idToken?: string; // citadel id token; absent for SFA (session-service)
   request?: {
     method: string;
     params: unknown[];

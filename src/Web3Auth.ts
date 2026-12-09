@@ -485,12 +485,14 @@ class Web3Auth implements IWeb3Auth {
         params: {},
       };
 
+      const isSFA = await this.checkIsSFAFromStorage();
+      if (!isSFA) await this.refreshSession();
+      const sessionId = this.currentSessionId;
+      if (!sessionId) throw LoginError.userNotLoggedIn();
+
       const url = `${this.walletSdkUrl}/${path}`;
       const loginId = StorageManager.generateRandomSessionKey();
       await this.createLoginSession(loginId, dataObject);
-
-      const sessionId = this.currentSessionId;
-      const isSFA = await this.checkIsSFAFromStorage();
 
       // Wallet v5 session-manager rejects 0x-prefixed keys ("Bad private key: expected 32 bytes, got 0").
       // Staging still uses the original loginId; hash params are unprefixed for cross-version authorizeSession.
@@ -499,6 +501,7 @@ class Web3Auth implements IWeb3Auth {
         sessionId: remove0x(sessionId),
         // SFA has no citadel token; wallet falls back to session-service auth.
         accessToken: isSFA ? undefined : ((await this.readAndCacheAccessToken()) ?? undefined),
+        idToken: isSFA ? undefined : ((await this.readAndCacheIdToken()) ?? undefined),
         platform: "react-native",
         sessionNamespace: isSFA ? "sfa" : undefined,
         recordId: generateRecordId(),
@@ -559,17 +562,21 @@ class Web3Auth implements IWeb3Auth {
         params: {},
       };
 
+      const isSFA = await this.checkIsSFAFromStorage();
+      if (!isSFA) await this.refreshSession();
+      const sessionId = this.currentSessionId;
+      if (!sessionId) throw LoginError.userNotLoggedIn();
+
       const url = `${this.walletSdkUrl}/${path}`;
       const loginId = StorageManager.generateRandomSessionKey();
       await this.createLoginSession(loginId, dataObject);
 
-      const sessionId = this.currentSessionId;
-      const isSFA = await this.checkIsSFAFromStorage();
       // See launchWalletServices: unprefixed ids for wallet session-manager compatibility.
       const configParams: WalletLoginParams = {
         loginId: remove0x(loginId),
         sessionId: remove0x(sessionId),
         accessToken: isSFA ? undefined : ((await this.readAndCacheAccessToken()) ?? undefined),
+        idToken: isSFA ? undefined : ((await this.readAndCacheIdToken()) ?? undefined),
         request: {
           method,
           params,
