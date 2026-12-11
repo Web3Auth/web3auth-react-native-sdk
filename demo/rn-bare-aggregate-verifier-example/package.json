@@ -20,7 +20,7 @@
     "react-native-nitro-modules": "^0.37.2",
     "react-native-quick-base64": "^3.0.3",
     "react-native-quick-crypto": "^1.1.10",
-    "viem": "^2.58.8"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
