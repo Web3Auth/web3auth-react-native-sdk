@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
-    "@babel/plugin-transform-export-namespace-from": "^7.27.1",
+    "@babel/plugin-transform-export-namespace-from": "^7.29.17",
     "@babel/preset-env": "^7.29.14",
     "@babel/runtime": "^7.25.0",
     "@react-native-community/cli": "20.2.0",
