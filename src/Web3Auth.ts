@@ -11,6 +11,7 @@ import {
   AuthUserInfo,
   type BaseLoginParams,
   BUILD_ENV,
+  cloneDeep,
   jsonToBase64,
   MFA_LEVELS,
   serializeError,
@@ -21,7 +22,6 @@ import type { AccountAbstractionMultiChainConfig, ChainNamespaceType, SmartAccou
 import { SMART_ACCOUNT_WALLET_SCOPE } from "@web3auth/no-modal";
 import deepmerge from "deepmerge";
 import { jwtDecode, JwtPayload } from "jwt-decode";
-import clonedeep from "lodash.clonedeep";
 import merge from "lodash.merge";
 import unionBy from "lodash.unionby";
 import URI from "urijs";
@@ -351,13 +351,13 @@ class Web3Auth implements IWeb3Auth {
         log.error("Failed to fetch project configurations", error);
         throw InitializationError.notReady(`Failed to fetch project configurations: ${error.message}`);
       }
-      this.options.whiteLabel = merge(clonedeep(this.projectConfig.whitelabel), this.options.whiteLabel);
+      this.options.whiteLabel = merge(cloneDeep(this.projectConfig.whitelabel), this.options.whiteLabel);
       this.initAccountAbstractionConfig(this.projectConfig);
       this.initChainsConfig(this.projectConfig);
       this.initCachedChainId();
       this.initWalletServicesConfig(this.projectConfig);
       this.initSessionTimeConfig(this.projectConfig);
-      this.options.originData = merge(clonedeep(this.projectConfig.whitelist?.signed_urls), this.options.originData);
+      this.options.originData = merge(cloneDeep(this.projectConfig.whitelist?.signed_urls), this.options.originData);
       this.options.authConnectionConfig = unionBy(
         this.projectConfig.embeddedWalletAuth ?? [],
         this.options.authConnectionConfig ?? [],
